@@ -1,0 +1,215 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --bg-canvas: #f4ebe3;
+    --bg-surface: rgba(255, 250, 246, 0.72);
+    --bg-surface-solid: rgba(255, 252, 249, 0.88);
+    --bg-elevated: rgba(246, 234, 224, 0.72);
+    --bg-chat-area: rgba(255, 251, 247, 0.56);
+    --bg-pill: rgba(255, 255, 255, 0.78);
+    --text-primary: #181412;
+    --text-secondary: #4a3f39;
+    --text-muted: #6b5c54;
+    --border-subtle: rgba(120, 72, 42, 0.16);
+    --border-specular: rgba(255, 255, 255, 0.92);
+    --shadow-glass: 0 22px 50px -18px rgba(74, 38, 12, 0.18);
+    --accent-brand: #c2410c;
+    --accent-harmony: #b45309;
+    --accent-amber: #b45309;
+    --accent-rose: #be123c;
+    --bubble-incoming: rgba(255, 255, 255, 0.84);
+    --bubble-outgoing: linear-gradient(135deg, #ea580c 0%, #c2410c 100%);
+    --bubble-ai: rgba(255, 247, 237, 0.9);
+  }
+
+  .dark {
+    --bg-canvas: #070505;
+    --bg-surface: rgba(26, 22, 21, 0.58);
+    --bg-surface-solid: rgba(28, 24, 23, 0.78);
+    --bg-elevated: rgba(44, 36, 33, 0.62);
+    --bg-chat-area: rgba(20, 17, 16, 0.52);
+    --bg-pill: rgba(38, 32, 30, 0.68);
+    --text-primary: #faf8f6;
+    --text-secondary: #d6cbc4;
+    --text-muted: #a69890;
+    --border-subtle: rgba(255, 255, 255, 0.13);
+    --border-specular: rgba(255, 255, 255, 0.14);
+    --shadow-glass: 0 28px 70px -18px rgba(0, 0, 0, 0.82);
+    --accent-brand: #fb923c;
+    --accent-harmony: #fbbf24;
+    --accent-amber: #fbbf24;
+    --accent-rose: #fb7185;
+    --bubble-incoming: rgba(154, 114, 92, 0.34);
+    --bubble-outgoing: linear-gradient(135deg, #ea580c 0%, #c2410c 100%);
+    --bubble-ai: rgba(42, 28, 18, 0.72);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: "Plus Jakarta Sans", Inter, system-ui, sans-serif;
+    overflow-x: hidden;
+  }
+}
+
+/* Dark & Burnt-Orange Atmospheric Background + 60% Blurred Frosted Layer */
+.konect-ambient-bg {
+  position: relative;
+  background-color: var(--bg-canvas);
+}
+
+.konect-ambient-bg::before {
+  content: "";
+  position: fixed;
+  inset: -40px;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(680px circle at 18% 22%, rgba(234, 88, 12, 0.38), transparent 58%),
+    radial-gradient(620px circle at 82% 28%, rgba(249, 115, 22, 0.32), transparent 56%),
+    radial-gradient(720px circle at 52% 82%, rgba(194, 65, 12, 0.36), transparent 60%),
+    radial-gradient(480px circle at 78% 78%, rgba(245, 158, 11, 0.22), transparent 55%);
+  filter: blur(60px);
+  opacity: 0.72;
+}
+
+.dark .konect-ambient-bg::before {
+  background:
+    radial-gradient(700px circle at 16% 18%, rgba(234, 88, 12, 0.44), transparent 56%),
+    radial-gradient(640px circle at 84% 24%, rgba(249, 115, 22, 0.34), transparent 55%),
+    radial-gradient(760px circle at 50% 86%, rgba(154, 52, 18, 0.52), transparent 60%),
+    radial-gradient(500px circle at 76% 74%, rgba(245, 158, 11, 0.24), transparent 54%);
+  filter: blur(64px);
+  opacity: 0.85;
+}
+
+.konect-ambient-bg::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  backdrop-filter: blur(44px);
+  -webkit-backdrop-filter: blur(44px);
+}
+
+/* Floating Vision-Style Glass Containers */
+.glass-panel {
+  background: var(--bg-surface);
+  backdrop-filter: blur(30px) saturate(145%);
+  -webkit-backdrop-filter: blur(30px) saturate(145%);
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 0 0 var(--border-specular), var(--shadow-glass);
+}
+
+.glass-surface-strong {
+  background: var(--bg-surface-solid);
+  backdrop-filter: blur(32px) saturate(150%);
+  -webkit-backdrop-filter: blur(32px) saturate(150%);
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 0 0 var(--border-specular), var(--shadow-glass);
+}
+
+.glass-subtle {
+  background: var(--bg-elevated);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border-subtle);
+}
+
+.glass-pill {
+  background: var(--bg-pill);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--border-subtle);
+}
+
+.chat-canvas {
+  background: var(--bg-chat-area);
+  backdrop-filter: blur(30px) saturate(145%);
+  -webkit-backdrop-filter: blur(30px) saturate(145%);
+}
+
+.bubble-incoming {
+  background: var(--bubble-incoming);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.bubble-outgoing {
+  background: var(--bubble-outgoing);
+  color: #ffffff;
+  box-shadow: 0 10px 24px -10px rgba(234, 88, 12, 0.55);
+}
+
+.bubble-ai {
+  background: var(--bubble-ai);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(251, 146, 60, 0.38);
+  box-shadow: 0 14px 34px -14px rgba(234, 88, 12, 0.35);
+}
+
+.text-accent-brand {
+  color: var(--accent-brand);
+}
+
+.text-accent-harmony {
+  color: var(--accent-harmony);
+}
+
+.text-accent-amber {
+  color: var(--accent-amber);
+}
+
+.text-accent-rose {
+  color: var(--accent-rose);
+}
+
+.sanctuary-gradient {
+  background: radial-gradient(circle at top right, rgba(249, 115, 22, 0.12), transparent 55%),
+    radial-gradient(circle at bottom left, rgba(245, 158, 11, 0.1), transparent 55%);
+}
+
+.bridge-gradient {
+  background: radial-gradient(circle at top left, rgba(234, 88, 12, 0.12), transparent 52%),
+    radial-gradient(circle at bottom right, rgba(251, 146, 60, 0.08), transparent 55%);
+}
+
+@keyframes shimmerSweep {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.ai-shimmer-line {
+  background: linear-gradient(90deg, transparent, rgba(251, 146, 60, 0.45), rgba(251, 191, 36, 0.65), transparent);
+  background-size: 200% 100%;
+  animation: shimmerSweep 1.8s linear infinite;
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(166, 152, 144, 0.35);
+  border-radius: 9999px;
+}

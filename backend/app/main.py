@@ -1,0 +1,113 @@
+from contextlib import asynccontextmanager
+from pathlib import Path
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.api import admin, auth, bridge, harmony, messaging, notifications, safety, sanctuary, users, ws
+from app.core.config import get_settings
+from app.core.database import Base, SessionLocal, engine
+from app.core.security import hash_password
+from app.models.user import Profile, User, UserPreference
+from app.seed import seed_demo_data
+
+settings = get_settings()
+
+
+def ensure_root_admin(db) -> None:
+    if not settings.ROOT_ADMIN_EMAIL:
+        return
+    email = settings.ROOT_ADMIN_EMAIL.lower().strip()
+    existing = db.query(User).filter(User.email == email).first()
+    if existing:
+        if not existing.is_admin or not existing.is_root_admin:
+            existing.is_admin = True
+            existing.is_root_admin = True
+            existing.is_verified = True
+            existing.onboarding_completed = True
+            db.commit()
+        return
+    root = User(
+        email=email,
+        username=settings.ROOT_ADMIN_USERNAME.lower().strip(),
+        password_hash=hash_password(settings.ROOT_ADMIN_INITIAL_PASSWORD),
+        is_active=True,
+        is_verified=True,
+        is_admin=True,
+        is_root_admin=True,
+        onboarding_completed=True,
+    )
+    db.add(root)
+    db.flush()
+    db.add(Profile(user_id=root.id, display_name="Root Administrator"))
+    db.add(UserPreference(user_id=root.id, theme="dark"))
+    db.commit()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    db = SessionLocal()
+    try:
+        ensure_root_admin(db)
+        if settings.SEED_DEMO_DATA:
+            seed_demo_data(db)
+    finally:
+        db.close()
+    yield
+
+
+app = FastAPI(
+    title="Konect.US API",
+    description="AI-Powered Human Connection, Inner Sanctuary, The Bridge Mediation & AI Harmony Engine",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(auth.router)
+app.include_router(admin.router)
+app.include_router(users.router)
+app.include_router(sanctuary.router)
+app.include_router(bridge.router)
+app.include_router(messaging.router)
+app.include_router(notifications.router)
+app.include_router(safety.router)
+app.include_router(harmony.router)
+app.include_router(ws.router)
+
+
+@app.get("/api/health", tags=["Health"])
+def health_check():
+    return {
+        "status": "ok",
+        "app": settings.APP_NAME,
+        "env": settings.APP_ENV,
+        "demo_accounts_enabled": settings.SEED_DEMO_DATA,
+        "llm_provider": settings.LLM_PROVIDER,
+    }
+
+
+# Optional single-port SPA serving (serves built React app from frontend/dist when present)
+FRONTEND_DIST_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+if (FRONTEND_DIST_DIR / "index.html").is_file():
+    assets_dir = FRONTEND_DIST_DIR / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa(full_path: str):
+        if full_path == "api" or full_path.startswith("api/") or full_path == "ws" or full_path.startswith("ws/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        candidate = (FRONTEND_DIST_DIR / full_path).resolve()
+        if full_path and candidate.is_file() and FRONTEND_DIST_DIR.resolve() in candidate.parents:
+            return FileResponse(str(candidate))
+        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"))
