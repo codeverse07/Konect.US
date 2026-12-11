@@ -32,6 +32,7 @@ export const AuthPage: React.FC = () => {
   const [previewToken, setPreviewToken] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [needsVerify, setNeedsVerify] = useState(false);
   const [busy, setBusy] = useState(false);
   const [demoEnabled, setDemoEnabled] = useState(false);
 
@@ -67,14 +68,40 @@ export const AuthPage: React.FC = () => {
   const chooseIntent = (nextMode: Mode, postIntent?: "bridge" | "sanctuary") => {
     if (postIntent) sessionStorage.setItem("konect_post_intent", postIntent);
     setError(null);
+    setNeedsVerify(false);
     setStatusMsg(null);
     setMode(nextMode);
     document.getElementById("auth-card")?.scrollIntoView({ behavior: "smooth" });
   };
 
+  const handleResendVerification = async () => {
+    if (!email.trim()) {
+      setError("Enter your email or username above, then click Resend.");
+      return;
+    }
+    setError(null);
+    setStatusMsg(null);
+    setBusy(true);
+    try {
+      const res = await api.post<any>("/api/auth/resend-verification", {
+        email_or_username: email.trim(),
+      });
+      setNeedsVerify(false);
+      setPreviewToken(res.verification_token_preview || null);
+      if (res.verification_token_preview) setTokenInput(res.verification_token_preview);
+      setStatusMsg(res.message || "Verification email sent. Paste your token below.");
+      setMode("verify");
+    } catch (err: any) {
+      setError(err.message || "Could not resend verification email.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setNeedsVerify(false);
     setStatusMsg(null);
     setBusy(true);
     try {
@@ -114,7 +141,11 @@ export const AuthPage: React.FC = () => {
         setMode("login");
       }
     } catch (err: any) {
-      setError(err.message || "Could not complete request.");
+      const msg = err.message || "Could not complete request.";
+      setError(msg);
+      if (msg.toLowerCase().includes("verification required")) {
+        setNeedsVerify(true);
+      }
     } finally {
       setBusy(false);
     }
@@ -322,8 +353,31 @@ export const AuthPage: React.FC = () => {
             )}
 
             {error && (
-              <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-400">
-                {error}
+              <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-400 space-y-2.5">
+                <p>{error}</p>
+                {needsVerify && (
+                  <div className="flex flex-wrap gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNeedsVerify(false);
+                        setError(null);
+                        setMode("verify");
+                      }}
+                      className="rounded-xl bg-brand-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-95"
+                    >
+                      Enter Verification Token
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleResendVerification}
+                      disabled={busy}
+                      className="rounded-xl glass-subtle px-3 py-1.5 text-[11px] font-semibold text-[var(--text-primary)] hover:border-brand-400"
+                    >
+                      Resend Verification Email
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -438,6 +492,20 @@ export const AuthPage: React.FC = () => {
                   </button>
                   <button onClick={() => setMode("forgot")} className="hover:underline">
                     Forgot password?
+                  </button>
+                </>
+              ) : mode === "verify" ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleResendVerification}
+                    disabled={busy}
+                    className="font-medium text-brand-400 hover:underline"
+                  >
+                    Resend verification token
+                  </button>
+                  <button type="button" onClick={() => setMode("login")} className="hover:underline">
+                    Back to Sign in
                   </button>
                 </>
               ) : (

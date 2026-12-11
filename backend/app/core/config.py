@@ -57,9 +57,11 @@ class Settings(BaseSettings):
     # Rate limit defaults
     RATE_LIMIT_REQUESTS_PER_MINUTE: int = 120
 
-    # Transactional Email Delivery (Resend in production, SMTP in local dev)
+    # Transactional Email Delivery (auto | resend | brevo_api | smtp)
+    EMAIL_PROVIDER: str = "auto"
     RESEND_API_KEY: str = ""
     RESEND_WEBHOOK_SECRET: str = ""
+    BREVO_API_KEY: str = ""
     EMAIL_FROM_NAME: str = "Konect.US"
     EMAIL_FROM_ADDRESS: str = ""
     EMAIL_REPLY_TO: str = ""
@@ -76,13 +78,27 @@ class Settings(BaseSettings):
         return self.APP_ENV.lower().strip() == "production"
 
     @property
+    def active_email_provider(self) -> str:
+        forced = (self.EMAIL_PROVIDER or "auto").lower().strip()
+        if forced in ("resend", "brevo_api", "smtp"):
+            return forced
+        if self.RESEND_API_KEY.strip():
+            return "resend"
+        if self.BREVO_API_KEY.strip():
+            return "brevo_api"
+        if self.SMTP_HOST.strip():
+            return "smtp"
+        return "none"
+
+    @property
     def effective_sender_email(self) -> str:
         if self.EMAIL_FROM_ADDRESS.strip():
             return self.EMAIL_FROM_ADDRESS.strip()
         smtp_from = self.SMTP_FROM.strip()
-        if self.is_production and self.RESEND_API_KEY.strip():
-            # Ensure Resend production never accidentally sends with a webmail address
-            if smtp_from and not smtp_from.lower().endswith("@gmail.com"):
+        if self.is_production and self.active_email_provider == "resend":
+            # Ensure Resend production never accidentally sends with a free webmail address
+            free_domains = ("@gmail.com", "@yahoo.com", "@outlook.com", "@hotmail.com")
+            if smtp_from and not smtp_from.lower().endswith(free_domains):
                 return smtp_from
             return "noreply@konect.us"
         return smtp_from or self.SMTP_USER.strip() or "noreply@konect.us"
@@ -93,30 +109,60 @@ class Settings(BaseSettings):
 
     def validate_email_configuration(self) -> dict:
         warnings: List[str] = []
+        active = self.active_email_provider
         sender = self.effective_sender_email
         sender_domain = sender.split("@")[-1].lower() if "@" in sender else ""
         has_resend = bool(self.RESEND_API_KEY.strip())
+        has_brevo_api = bool(self.BREVO_API_KEY.strip())
         has_smtp = bool(self.SMTP_HOST.strip())
         has_webhook_secret = bool(self.RESEND_WEBHOOK_SECRET.strip())
 
         if self.is_production:
-            mode = "production_resend" if has_resend else "unconfigured"
-            if not has_resend:
-                warnings.append("RESEND_API_KEY is missing in production; transactional emails cannot be sent.")
-            if sender_domain != "konect.us":
-                warnings.append(f"Sender domain '{sender_domain}' does not match verified konect.us domain.")
-            if not has_webhook_secret:
-                warnings.append("RESEND_WEBHOOK_SECRET is not set; Resend delivery/bounce webhook verification is disabled.")
+            if active == "resend":
+                mode = "production_resend" if has_resend else "unconfigured"
+                if not has_resend:
+                    warnings.append("EMAIL_PROVIDER=resend but RESEND_API_KEY is missing.")
+                if sender_domain != "konect.us":
+                    warnings.append(f"Sender domain '{sender_domain}' does not match verified konect.us domain.")
+                if not has_webhook_secret:
+                    warnings.append("RESEND_WEBHOOK_SECRET is not set; Resend delivery/bounce webhook verification is disabled.")
+            elif active == "brevo_api":
+                mode = "production_brevo_api" if has_brevo_api else "unconfigured"
+                if not has_brevo_api:
+                    warnings.append("EMAIL_PROVIDER=brevo_api but BREVO_API_KEY is missing.")
+            elif active == "smtp":
+                mode = "production_smtp" if has_smtp else "unconfigured"
+                if not has_smtp:
+                    warnings.append("EMAIL_PROVIDER=smtp but SMTP_HOST is missing.")
+                elif self.SMTP_PORT in (25, 465, 587):
+                    warnings.append(
+                        f"SMTP_PORT={self.SMTP_PORT} may be blocked on Render; use port 2525 (Brevo) or HTTPS API (BREVO_API_KEY / RESEND_API_KEY)."
+                    )
+            else:
+                mode = "unconfigured"
+                warnings.append("No email provider configured in production (set RESEND_API_KEY, BREVO_API_KEY, or SMTP_HOST).")
+
             if "localhost" in self.FRONTEND_URL or "127.0.0.1" in self.FRONTEND_URL:
                 warnings.append("FRONTEND_URL still points to localhost in production.")
         else:
-            mode = "development_resend" if has_resend else ("development_smtp" if has_smtp else "development_preview")
+            mode = (
+                "development_resend"
+                if active == "resend"
+                else (
+                    "development_brevo_api"
+                    if active == "brevo_api"
+                    else ("development_smtp" if active == "smtp" else "development_preview")
+                )
+            )
 
         return {
             "mode": mode,
+            "active_provider": active,
             "is_production": self.is_production,
             "resend_configured": has_resend,
+            "brevo_api_configured": has_brevo_api,
             "smtp_configured": has_smtp,
+            "smtp_port": self.SMTP_PORT if has_smtp else None,
             "webhook_secret_configured": has_webhook_secret,
             "sender": f"{self.EMAIL_FROM_NAME} <{sender}>",
             "reply_to": self.effective_reply_to,

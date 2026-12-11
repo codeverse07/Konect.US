@@ -28,6 +28,7 @@ from app.schemas.auth import (
     LoginRequest,
     RegisterRequest,
     RegisterResponse,
+    ResendVerificationRequest,
     ResetPasswordRequest,
     TokenResponse,
     VerifyEmailRequest,
@@ -36,6 +37,66 @@ from app.schemas.auth import (
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 logger = logging.getLogger("konect.auth")
 settings = get_settings()
+
+
+def _issue_and_send_verification(db: Session, *, user: User, display_name: str) -> tuple[bool, str]:
+    current_settings = get_settings()
+    now = datetime.now(timezone.utc)
+    # Invalidate prior unused verification tokens for this user
+    (
+        db.query(AuthToken)
+        .filter(
+            AuthToken.user_id == user.id,
+            AuthToken.token_type == "email_verify",
+            AuthToken.used_at.is_(None),
+        )
+        .update({"used_at": now}, synchronize_session=False)
+    )
+    raw_token = generate_secure_token()
+    token_hash = hash_token(raw_token)
+    db.add(
+        AuthToken(
+            user_id=user.id,
+            token_type="email_verify",
+            token_hash=token_hash,
+            expires_at=now + timedelta(hours=24),
+        )
+    )
+    db.commit()
+
+    verify_url = f"{current_settings.FRONTEND_URL.rstrip('/')}/?verify={raw_token}"
+    text_body = (
+        f"Hi {display_name},\n\n"
+        f"Thank you for creating your Konect.US account. Please confirm your email address using the link below:\n\n"
+        f"{verify_url}\n\n"
+        f"Or enter this verification code in the app:\n{raw_token}\n\n"
+        f"This confirmation expires in 24 hours. If you did not sign up for Konect.US, you can ignore this message."
+    )
+    html_body = render_transactional_html(
+        greeting=f"Hi {display_name},",
+        intro="Thank you for creating your Konect.US account. Please confirm your email address to activate your space.",
+        action_label="Confirm Email Address",
+        action_url=verify_url,
+        code_label="Or copy and paste this verification code:",
+        code_value=raw_token,
+        footer_note="This confirmation expires in 24 hours. If you did not sign up for Konect.US, you can safely ignore this email.",
+    )
+    sent_email = False
+    try:
+        email_res = send_transactional_email_detailed(
+            user.email,
+            "Confirm your email for Konect.US",
+            text_body,
+            html_body=html_body,
+            category="email_verification",
+            idempotency_key=f"verify-{token_hash[:24]}",
+        )
+        sent_email = email_res.accepted
+        record_email_audit(db, category="email_verification", result=email_res, actor_user_id=user.id)
+    except Exception as exc:
+        logger.error("Unexpected error dispatching verification email: %s", type(exc).__name__)
+        sent_email = False
+    return sent_email, raw_token
 
 
 @router.post("/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
@@ -82,22 +143,12 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
     if pending_inv:
         pending_inv.candidate_user_id = user.id
 
-    db.add(Profile(user_id=user.id, display_name=payload.display_name.strip()))
+    display_name = payload.display_name.strip()
+    db.add(Profile(user_id=user.id, display_name=display_name))
     db.add(UserPreference(user_id=user.id))
     for scope in ("sanctuary_memory", "bridge_ai", "shared_insights"):
         db.add(ConsentRecord(user_id=user.id, scope=scope, granted=True))
 
-    current_settings = get_settings()
-    raw_token = generate_secure_token()
-    token_hash = hash_token(raw_token)
-    db.add(
-        AuthToken(
-            user_id=user.id,
-            token_type="email_verify",
-            token_hash=token_hash,
-            expires_at=datetime.now(timezone.utc) + timedelta(hours=24),
-        )
-    )
     record_audit(
         db,
         action="user_registered",
@@ -106,40 +157,8 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         actor_user_id=user.id,
         ip_address=request.client.host if request.client else "",
     )
-    db.commit()
-
-    sent_email = False
-    verify_url = f"{current_settings.FRONTEND_URL.rstrip('/')}/?verify={raw_token}"
-    text_body = (
-        f"Hi {payload.display_name.strip()},\n\n"
-        f"Thank you for creating your Konect.US account. Please confirm your email address using the link below:\n\n"
-        f"{verify_url}\n\n"
-        f"Or enter this verification code in the app:\n{raw_token}\n\n"
-        f"This confirmation expires in 24 hours. If you did not sign up for Konect.US, you can ignore this message."
-    )
-    html_body = render_transactional_html(
-        greeting=f"Hi {payload.display_name.strip()},",
-        intro="Thank you for creating your Konect.US account. Please confirm your email address to activate your space.",
-        action_label="Confirm Email Address",
-        action_url=verify_url,
-        code_label="Or copy and paste this verification code:",
-        code_value=raw_token,
-        footer_note="This confirmation expires in 24 hours. If you did not sign up for Konect.US, you can safely ignore this email.",
-    )
-    try:
-        email_res = send_transactional_email_detailed(
-            user.email,
-            "Confirm your email for Konect.US",
-            text_body,
-            html_body=html_body,
-            category="email_verification",
-            idempotency_key=f"verify-{token_hash[:24]}",
-        )
-        sent_email = email_res.accepted
-        record_email_audit(db, category="email_verification", result=email_res, actor_user_id=user.id)
-    except Exception as exc:
-        logger.error("Unexpected error dispatching verification email: %s", type(exc).__name__)
-        sent_email = False
+    current_settings = get_settings()
+    sent_email, raw_token = _issue_and_send_verification(db, user=user, display_name=display_name)
 
     return RegisterResponse(
         user_id=user.id,
@@ -148,11 +167,39 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         is_verified=user.is_verified,
         verification_token_preview=raw_token if (not sent_email and not current_settings.is_production and current_settings.APP_ENV == "development") else None,
         message=(
-            "Account created. Check your email for the verification token."
+            "Account created. Check your email and verify your token before signing in."
             if sent_email
-            else "Account created. Please verify your email address using the verification token."
+            else "Account created. Verify your email token before signing in."
         ),
     )
+
+
+@router.post("/resend-verification")
+def resend_verification(payload: ResendVerificationRequest, request: Request, db: Session = Depends(get_db)):
+    check_rate_limit(request)
+    current_settings = get_settings()
+    ident = payload.email_or_username.lower().strip()
+    user = (
+        db.query(User)
+        .filter(
+            ((User.email == ident) | (User.username == ident)),
+            User.is_deleted.is_(False),
+            User.is_active.is_(True),
+            User.is_admin.is_(False),
+        )
+        .first()
+    )
+    preview = None
+    if user and not user.is_verified:
+        prof = db.query(Profile).filter(Profile.user_id == user.id).first()
+        display_name = prof.display_name if prof and prof.display_name else user.username
+        sent_email, raw_token = _issue_and_send_verification(db, user=user, display_name=display_name)
+        if not sent_email and not current_settings.is_production and current_settings.APP_ENV == "development":
+            preview = raw_token
+    return {
+        "message": "If your account is awaiting verification, a fresh verification email has been sent.",
+        "verification_token_preview": preview,
+    }
 
 
 @router.post("/verify-email")
@@ -305,6 +352,21 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
 
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is deactivated.")
+    if not user.is_verified:
+        record_audit(
+            db,
+            action="login_denied_unverified_email",
+            target_type="user",
+            target_id=user.id,
+            actor_user_id=user.id,
+            outcome="denied",
+            ip_address=request.client.host if request.client else "",
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Email verification required. Please verify your email token before signing in or onboarding.",
+        )
 
     user.last_seen_at = datetime.now(timezone.utc)
     token = create_access_token(subject=user.id, token_version=user.token_version)

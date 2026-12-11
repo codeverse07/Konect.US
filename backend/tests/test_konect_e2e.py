@@ -27,6 +27,30 @@ def _register_and_login(client, email: str, username: str, display_name: str, pa
 
 
 def test_scenario_1_auth_profile_preferences_logout_reset_delete(client):
+    # Strict verification lock: unverified users CANNOT log in or onboard until email token is verified
+    reg_unv = client.post(
+        "/api/auth/register",
+        json={"email": "strict_verify@example.com", "username": "strict_verify", "password": "StrongPass123!", "display_name": "Strict Verify"},
+    )
+    assert reg_unv.status_code == 201
+    old_tok = reg_unv.json()["verification_token_preview"]
+
+    blocked_login = client.post(
+        "/api/auth/login",
+        json={"email_or_username": "strict_verify@example.com", "password": "StrongPass123!"},
+    )
+    assert blocked_login.status_code == 403
+    assert "verification required" in blocked_login.json()["detail"].lower()
+
+    # Resend verification invalidates old token and issues a working fresh token
+    resend = client.post("/api/auth/resend-verification", json={"email_or_username": "strict_verify@example.com"})
+    assert resend.status_code == 200
+    fresh_tok = resend.json()["verification_token_preview"]
+    assert fresh_tok and fresh_tok != old_tok
+    assert client.post("/api/auth/verify-email", json={"token": old_tok}).status_code == 400
+    assert client.post("/api/auth/verify-email", json={"token": fresh_tok}).status_code == 200
+    assert client.post("/api/auth/login", json={"email_or_username": "strict_verify@example.com", "password": "StrongPass123!"}).status_code == 200
+
     user = _register_and_login(client, "alice@example.com", "alice_test", "Alice Test")
     headers = user["headers"]
 

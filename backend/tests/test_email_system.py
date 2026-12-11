@@ -229,6 +229,58 @@ def test_smtp_dev_starttls_ssl_and_failures(env_override):
     assert res_fail.attempts == 1
 
 
+def test_brevo_smtp_port_2525_and_brevo_https_api_in_production(env_override):
+    # 1. Brevo SMTP on port 2525 in production with single-sender Gmail should produce ZERO config warnings
+    s = env_override(
+        APP_ENV="production",
+        RESEND_API_KEY="",
+        BREVO_API_KEY="",
+        SMTP_HOST="smtp-relay.brevo.com",
+        SMTP_PORT="2525",
+        SMTP_USER="brevo_login@smtp-brevo.com",
+        SMTP_PASSWORD="brevo_smtp_key",
+        SMTP_FROM="letsspill.in@gmail.com",
+        FRONTEND_URL="https://konect-us.onrender.com",
+    )
+    cfg = s.validate_email_configuration()
+    assert cfg["mode"] == "production_smtp"
+    assert cfg["warnings"] == []
+    assert cfg["sender"] == "Konect.US <letsspill.in@gmail.com>"
+
+    smtp_inst = MagicMock()
+    smtp_inst.has_extn.return_value = True
+    with patch("app.core.mailer.smtplib.SMTP", return_value=smtp_inst) as smtp_cls:
+        smtp_inst.__enter__.return_value = smtp_inst
+        res = send_transactional_email_detailed("user@example.com", "Reset", "Body", "<p>Body</p>")
+    assert res.accepted is True
+    assert res.provider == "smtp"
+    smtp_cls.assert_called_once_with("smtp-relay.brevo.com", 2525, timeout=15)
+    smtp_inst.starttls.assert_called_once()
+
+    # 2. Port 587 in production warns about Render blocked port
+    s587 = env_override(SMTP_PORT="587")
+    assert any("2525" in w for w in s587.validate_email_configuration()["warnings"])
+
+    # 3. Brevo HTTPS API (port 443) when BREVO_API_KEY is configured
+    s_api = env_override(
+        BREVO_API_KEY="xkeysib-test-brevo-api-key",
+        SMTP_HOST="smtp-relay.brevo.com",
+        SMTP_FROM="letsspill.in@gmail.com",
+    )
+    assert s_api.validate_email_configuration()["mode"] == "production_brevo_api"
+    ok_resp = MagicMock(status_code=201, headers={})
+    ok_resp.json.return_value = {"messageId": "<brevo-msg-1>"}
+    with patch("app.core.mailer.httpx.post", return_value=ok_resp) as post_mock, patch(
+        "app.core.mailer.smtplib.SMTP"
+    ) as smtp_mock:
+        res_api = send_transactional_email_detailed("user@example.com", "Verify", "Text", "<p>HTML</p>")
+    assert res_api.accepted is True
+    assert res_api.provider == "brevo_api"
+    assert res_api.provider_message_id == "<brevo-msg-1>"
+    smtp_mock.assert_not_called()
+    assert post_mock.call_args.kwargs["headers"]["api-key"] == "xkeysib-test-brevo-api-key"
+
+
 def test_password_reset_production_flow_security_and_failures(client, db_session, env_override, caplog):
     caplog.set_level(logging.INFO)
     # 1. Register & verify normal user in dev

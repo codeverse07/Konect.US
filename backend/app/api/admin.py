@@ -124,6 +124,8 @@ def admin_login(payload: AdminLoginRequest, request: Request, db: Session = Depe
 
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator account is deactivated.")
+    if not user.is_verified:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Email verification required before signing in.")
 
     user.last_seen_at = datetime.now(timezone.utc)
     token = create_access_token(subject=user.id, token_version=user.token_version)

@@ -22,7 +22,16 @@ async def websocket_endpoint(websocket: WebSocket, token: str = ""):
     ver = payload.get("ver")
     db: Session = SessionLocal()
     try:
-        user = db.query(User).filter(User.id == user_id, User.is_deleted.is_(False), User.is_active.is_(True)).first()
+        user = (
+            db.query(User)
+            .filter(
+                User.id == user_id,
+                User.is_deleted.is_(False),
+                User.is_active.is_(True),
+                User.is_verified.is_(True),
+            )
+            .first()
+        )
         if not user or user.token_version != ver:
             await websocket.close(code=4001)
             return

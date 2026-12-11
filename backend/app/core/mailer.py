@@ -17,13 +17,14 @@ from app.core.config import get_settings
 logger = logging.getLogger("konect.mailer")
 
 RESEND_EMAILS_URL = "https://api.resend.com/emails"
+BREVO_EMAILS_URL = "https://api.brevo.com/v3/smtp/email"
 RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
 
 
 @dataclass
 class EmailDeliveryResult:
     accepted: bool
-    provider: str  # resend | smtp | none
+    provider: str  # resend | brevo_api | smtp | none
     status: str  # accepted | invalid_credentials | rejected | rate_limited | timeout | network_error | smtp_auth_failed | smtp_error | unconfigured
     confirmation_state: str = "unconfirmed"  # unconfirmed | provider_accepted
     provider_message_id: Optional[str] = None
@@ -287,6 +288,134 @@ def _send_via_resend(
     return last_result
 
 
+def _send_via_brevo_api(
+    *,
+    api_key: str,
+    from_name: str,
+    from_email: str,
+    reply_to: str,
+    to_email: str,
+    subject: str,
+    body: str,
+    html_body: Optional[str],
+    timeout_seconds: int,
+    max_retries: int,
+    category: str,
+) -> EmailDeliveryResult:
+    payload: dict = {
+        "sender": {"name": from_name, "email": from_email},
+        "to": [{"email": to_email}],
+        "replyTo": {"email": reply_to, "name": from_name},
+        "subject": subject,
+        "textContent": body,
+        "tags": [category or "transactional"],
+    }
+    if html_body:
+        payload["htmlContent"] = html_body
+
+    headers = {
+        "api-key": api_key,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+    last_result = EmailDeliveryResult(accepted=False, provider="brevo_api", status="network_error")
+    total_tries = max(1, max_retries + 1)
+
+    for attempt in range(total_tries):
+        try:
+            resp = httpx.post(
+                BREVO_EMAILS_URL,
+                headers=headers,
+                json=payload,
+                timeout=timeout_seconds,
+            )
+            status_code = resp.status_code
+
+            if 200 <= status_code < 300:
+                msg_id = None
+                try:
+                    data = resp.json()
+                    if isinstance(data, dict):
+                        msg_id = data.get("messageId")
+                except Exception:
+                    msg_id = None
+                return EmailDeliveryResult(
+                    accepted=True,
+                    provider="brevo_api",
+                    status="accepted",
+                    confirmation_state="provider_accepted",
+                    provider_message_id=msg_id,
+                    http_status=status_code,
+                    attempts=attempt + 1,
+                )
+
+            err_code = ""
+            try:
+                err_json = resp.json()
+                if isinstance(err_json, dict):
+                    err_code = str(err_json.get("code") or "")[:64]
+            except Exception:
+                err_code = ""
+
+            if status_code in (401, 403):
+                return EmailDeliveryResult(
+                    accepted=False,
+                    provider="brevo_api",
+                    status="invalid_credentials",
+                    http_status=status_code,
+                    attempts=attempt + 1,
+                    error_code=err_code or f"http_{status_code}",
+                )
+
+            if status_code in RETRYABLE_HTTP_STATUSES:
+                last_result = EmailDeliveryResult(
+                    accepted=False,
+                    provider="brevo_api",
+                    status="rate_limited" if status_code == 429 else "rejected",
+                    http_status=status_code,
+                    attempts=attempt + 1,
+                    error_code=err_code or f"http_{status_code}",
+                )
+                if attempt + 1 < total_tries:
+                    time.sleep(_retry_sleep_seconds(attempt, resp.headers.get("Retry-After")))
+                    continue
+                return last_result
+
+            return EmailDeliveryResult(
+                accepted=False,
+                provider="brevo_api",
+                status="rejected",
+                http_status=status_code,
+                attempts=attempt + 1,
+                error_code=err_code or f"http_{status_code}",
+            )
+        except httpx.TimeoutException:
+            last_result = EmailDeliveryResult(
+                accepted=False,
+                provider="brevo_api",
+                status="timeout",
+                attempts=attempt + 1,
+                error_code="timeout",
+            )
+            if attempt + 1 < total_tries:
+                time.sleep(_retry_sleep_seconds(attempt))
+                continue
+        except httpx.RequestError as exc:
+            last_result = EmailDeliveryResult(
+                accepted=False,
+                provider="brevo_api",
+                status="network_error",
+                attempts=attempt + 1,
+                error_code=type(exc).__name__,
+            )
+            if attempt + 1 < total_tries:
+                time.sleep(_retry_sleep_seconds(attempt))
+                continue
+
+    return last_result
+
+
 def _send_via_smtp(
     *,
     host: str,
@@ -325,8 +454,9 @@ def _send_via_smtp(
             else:
                 with smtplib.SMTP(host, port, timeout=timeout_seconds) as server:
                     server.ehlo()
-                    server.starttls()
-                    server.ehlo()
+                    if server.has_extn("starttls"):
+                        server.starttls()
+                        server.ehlo()
                     if user and password:
                         server.login(user, password)
                     server.send_message(msg)
@@ -345,6 +475,14 @@ def _send_via_smtp(
                 status="smtp_auth_failed",
                 attempts=attempt + 1,
                 error_code="SMTPAuthenticationError",
+            )
+        except (smtplib.SMTPSenderRefused, smtplib.SMTPRecipientsRefused) as exc:
+            return EmailDeliveryResult(
+                accepted=False,
+                provider="smtp",
+                status="rejected",
+                attempts=attempt + 1,
+                error_code=type(exc).__name__,
             )
         except TimeoutError:
             last_result = EmailDeliveryResult(
@@ -403,18 +541,21 @@ def send_transactional_email_detailed(
     idempotency_key: Optional[str] = None,
 ) -> EmailDeliveryResult:
     """
-    Production strategy:
-      - In APP_ENV=production: uses Resend HTTPS API exclusively; never falls back to SMTP.
-      - In local dev: uses Resend if RESEND_API_KEY is set, otherwise SMTP SSL/STARTTLS if configured.
-    Never logs passwords, API keys, reset tokens, or message bodies.
+    Provider routing strategy:
+      - Selected via EMAIL_PROVIDER (auto | resend | brevo_api | smtp).
+      - In 'auto': uses Resend API (HTTPS 443) -> Brevo API (HTTPS 443) -> SMTP (e.g. Brevo port 2525 or local dev).
+      - Never falls back silently from an HTTP API failure to SMTP.
+      - Never logs passwords, API keys, reset tokens, or message bodies.
     """
     s = get_settings()
+    provider = s.active_email_provider
     resend_key = (getattr(s, "RESEND_API_KEY", "") or "").strip()
+    brevo_key = (getattr(s, "BREVO_API_KEY", "") or "").strip()
     sender_email = s.effective_sender_email
     reply_to = s.effective_reply_to
     idem_key = idempotency_key or f"konect-{uuid.uuid4().hex}"
 
-    if s.is_production:
+    if provider == "resend":
         if not resend_key:
             res = EmailDeliveryResult(
                 accepted=False,
@@ -441,9 +582,18 @@ def send_transactional_email_detailed(
         _log_delivery_result(res, to_email, category)
         return res
 
-    if resend_key:
-        res = _send_via_resend(
-            api_key=resend_key,
+    if provider == "brevo_api":
+        if not brevo_key:
+            res = EmailDeliveryResult(
+                accepted=False,
+                provider="brevo_api",
+                status="unconfigured",
+                error_code="missing_brevo_api_key",
+            )
+            _log_delivery_result(res, to_email, category)
+            return res
+        res = _send_via_brevo_api(
+            api_key=brevo_key,
             from_name=s.EMAIL_FROM_NAME,
             from_email=sender_email,
             reply_to=reply_to,
@@ -453,13 +603,12 @@ def send_transactional_email_detailed(
             html_body=html_body,
             timeout_seconds=s.EMAIL_TIMEOUT_SECONDS,
             max_retries=s.EMAIL_MAX_RETRIES,
-            idempotency_key=idem_key,
             category=category,
         )
         _log_delivery_result(res, to_email, category)
         return res
 
-    if not s.SMTP_HOST.strip():
+    if provider != "smtp" or not s.SMTP_HOST.strip():
         res = EmailDeliveryResult(accepted=False, provider="none", status="unconfigured")
         _log_delivery_result(res, to_email, category)
         return res
