@@ -1,11 +1,12 @@
 from contextlib import asynccontextmanager
+import logging
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import admin, auth, bridge, harmony, messaging, notifications, safety, sanctuary, users, ws
+from app.api import admin, auth, bridge, harmony, messaging, notifications, safety, sanctuary, users, webhooks, ws
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine
 from app.core.security import hash_password
@@ -47,6 +48,12 @@ def ensure_root_admin(db) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    email_cfg = get_settings().validate_email_configuration()
+    log = logging.getLogger("konect.startup")
+    log.info("Email configuration mode=%s sender=%s", email_cfg["mode"], email_cfg["sender"])
+    for w in email_cfg["warnings"]:
+        log.warning("Email configuration warning: %s", w)
+
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
@@ -82,6 +89,7 @@ app.include_router(messaging.router)
 app.include_router(notifications.router)
 app.include_router(safety.router)
 app.include_router(harmony.router)
+app.include_router(webhooks.router)
 app.include_router(ws.router)
 
 

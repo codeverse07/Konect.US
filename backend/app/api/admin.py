@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import logging
 from typing import Optional
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -10,7 +11,11 @@ from app.api.deps import check_rate_limit, get_current_user
 from app.core.audit import record_audit
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.mailer import render_transactional_html, send_transactional_email
+from app.core.mailer import (
+    record_email_audit,
+    render_transactional_html,
+    send_transactional_email_detailed,
+)
 from app.core.security import create_access_token, generate_secure_token, hash_password, hash_token, verify_password
 from app.core.websocket import ws_manager
 from app.models.bridge import BridgeSession
@@ -20,6 +25,7 @@ from app.models.user import AdminInvite, AuthToken, Profile, User, UserPreferenc
 from app.schemas.auth import TokenResponse
 
 router = APIRouter(prefix="/api/admin", tags=["Admin Monitoring"])
+logger = logging.getLogger("konect.admin")
 settings = get_settings()
 
 
@@ -352,19 +358,21 @@ def admin_onboard_register(payload: AdminOnboardRegister, db: Session = Depends(
         db.add(inv)
         db.flush()
 
+    current_settings = get_settings()
     raw_token = generate_secure_token()
+    token_hash = hash_token(raw_token)
     db.add(
         AuthToken(
             user_id=candidate.id,
             token_type="email_verify",
-            token_hash=hash_token(raw_token),
+            token_hash=token_hash,
             expires_at=datetime.now(timezone.utc) + timedelta(hours=24),
         )
     )
     record_audit(db, action="admin_onboard_registered", target_type="admin_invite", target_id=email)
     db.commit()
 
-    verify_url = f"{settings.FRONTEND_URL.rstrip('/')}/admin?admin_verify={raw_token}"
+    verify_url = f"{current_settings.FRONTEND_URL.rstrip('/')}/admin?admin_verify={raw_token}"
     html_body = render_transactional_html(
         greeting=f"Hi {name},",
         intro="Confirm your email address to submit your Konect.US Administrator onboarding request for approval.",
@@ -376,13 +384,18 @@ def admin_onboard_register(payload: AdminOnboardRegister, db: Session = Depends(
     )
     sent_email = False
     try:
-        sent_email = send_transactional_email(
+        email_res = send_transactional_email_detailed(
             email,
             "Verify your email for Konect.US Admin Onboarding",
             f"Hi {name},\n\nVerify your email for Konect.US Admin Onboarding:\n{verify_url}\n\nToken: {raw_token}",
             html_body=html_body,
+            category="admin_onboard_verify",
+            idempotency_key=f"adm-verify-{token_hash[:24]}",
         )
-    except Exception:
+        sent_email = email_res.accepted
+        record_email_audit(db, category="admin_onboard_verify", result=email_res, actor_user_id=candidate.id)
+    except Exception as exc:
+        logger.error("Unexpected error sending admin onboarding verification email: %s", type(exc).__name__)
         sent_email = False
 
     return {
@@ -390,7 +403,7 @@ def admin_onboard_register(payload: AdminOnboardRegister, db: Session = Depends(
         "email": email,
         "name": name,
         "status": inv.status,
-        "verification_token_preview": raw_token if (not sent_email and settings.APP_ENV == "development") else None,
+        "verification_token_preview": raw_token if (not sent_email and not current_settings.is_production and current_settings.APP_ENV == "development") else None,
         "message": "Verification token sent. Verify your email to notify administrators for approval.",
     }
 
@@ -449,7 +462,8 @@ def create_admin_invite(
     db.commit()
     db.refresh(inv)
 
-    register_url = f"{settings.FRONTEND_URL.rstrip('/')}/admin?mode=register"
+    current_settings = get_settings()
+    register_url = f"{current_settings.FRONTEND_URL.rstrip('/')}/admin?mode=register"
     html_body = render_transactional_html(
         greeting=f"Hello{(' ' + payload.name.strip()) if payload.name.strip() else ''},",
         intro=(
@@ -464,14 +478,17 @@ def create_admin_invite(
         footer_note="If you were not expecting this invitation, you can ignore this message.",
     )
     try:
-        send_transactional_email(
+        email_res = send_transactional_email_detailed(
             email,
             "Konect.US Administrator Onboarding Invitation",
             f"You have been invited to onboard as a Konect.US Administrator.\nComplete registration with {email} at {register_url}.",
             html_body=html_body,
+            category="admin_invite",
+            idempotency_key=f"adm-invite-{inv.id}",
         )
-    except Exception:
-        pass
+        record_email_audit(db, category="admin_invite", result=email_res, actor_user_id=admin.id)
+    except Exception as exc:
+        logger.error("Unexpected error sending admin invite email: %s", type(exc).__name__)
 
     return {
         "id": inv.id,
@@ -520,14 +537,34 @@ def approve_admin_invite(
     )
     db.commit()
 
+    current_settings = get_settings()
+    admin_portal_url = f"{current_settings.FRONTEND_URL.rstrip('/')}/admin"
+    cand_greet = inv.candidate_name or candidate.email
+    text_approved = (
+        f"Hi {cand_greet},\n\n"
+        f"Your Konect.US administrator onboarding has been approved. You can now sign in at:\n"
+        f"{admin_portal_url}\n\n"
+        f"Use your email and password on the Admin Portal."
+    )
+    html_approved = render_transactional_html(
+        greeting=f"Hi {cand_greet},",
+        intro="Your Konect.US administrator onboarding has been approved. You can now sign in using your email and password.",
+        action_label="Open Admin Portal",
+        action_url=admin_portal_url,
+        footer_note="For security, administrator accounts are isolated from public messaging routes.",
+    )
     try:
-        send_transactional_email(
+        email_res = send_transactional_email_detailed(
             candidate.email,
             "Konect.US Admin Access Approved",
-            f"Hi {inv.candidate_name or candidate.email},\n\nYour Konect.US administrator onboarding has been approved. You can now sign in at {settings.FRONTEND_URL.rstrip('/')}/admin using your email and password.",
+            text_approved,
+            html_body=html_approved,
+            category="admin_approved",
+            idempotency_key=f"adm-approved-{inv.id}",
         )
-    except Exception:
-        pass
+        record_email_audit(db, category="admin_approved", result=email_res, actor_user_id=admin.id)
+    except Exception as exc:
+        logger.error("Unexpected error sending admin approval email: %s", type(exc).__name__)
 
     return {"id": inv.id, "status": inv.status, "email": candidate.email, "is_admin": True}
 
@@ -566,14 +603,29 @@ def cancel_admin_invite(
     )
     db.commit()
 
+    cand_greet = inv.candidate_name or inv.email
+    text_cancelled = (
+        f"Hi {cand_greet},\n\n"
+        f"Your Konect.US administrator onboarding request was cancelled. "
+        f"This email cannot be reused for administrator onboarding for the next 10 days."
+    )
+    html_cancelled = render_transactional_html(
+        greeting=f"Hi {cand_greet},",
+        intro="Your Konect.US administrator onboarding request was cancelled by an existing administrator.",
+        footer_note="For security, this email address cannot be reused for onboarding for the next 10 days.",
+    )
     try:
-        send_transactional_email(
+        email_res = send_transactional_email_detailed(
             inv.email,
             "Konect.US Admin Onboarding Cancelled",
-            f"Your Konect.US administrator onboarding request was cancelled. This email cannot be reused for onboarding for the next 10 days.",
+            text_cancelled,
+            html_body=html_cancelled,
+            category="admin_cancelled",
+            idempotency_key=f"adm-cancelled-{inv.id}",
         )
-    except Exception:
-        pass
+        record_email_audit(db, category="admin_cancelled", result=email_res, actor_user_id=admin.id)
+    except Exception as exc:
+        logger.error("Unexpected error sending admin cancellation email: %s", type(exc).__name__)
 
     return {
         "id": inv.id,
@@ -738,3 +790,43 @@ def admin_mark_notification_read(
     n.is_read = True
     db.commit()
     return {"id": n.id, "is_read": True}
+
+
+@router.get("/email-diagnostics")
+def admin_email_diagnostics(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    cfg = get_settings().validate_email_configuration()
+    rows = (
+        db.query(AuditLog)
+        .filter(AuditLog.action.in_(["email_accepted", "email_delivery_failed", "resend_webhook_event"]))
+        .order_by(AuditLog.created_at.desc())
+        .limit(40)
+        .all()
+    )
+    accepted_count = db.query(AuditLog).filter(AuditLog.action == "email_accepted").count()
+    failed_count = db.query(AuditLog).filter(AuditLog.action == "email_delivery_failed").count()
+    webhook_rows = db.query(AuditLog).filter(AuditLog.action == "resend_webhook_event").all()
+    delivered_count = sum(1 for w in webhook_rows if (w.details or {}).get("event_type") == "email.delivered")
+    bounced_count = sum(1 for w in webhook_rows if (w.details or {}).get("event_type") == "email.bounced")
+    complained_count = sum(1 for w in webhook_rows if (w.details or {}).get("event_type") == "email.complained")
+
+    return {
+        "configuration": cfg,
+        "summary": {
+            "provider_accepted": accepted_count,
+            "provider_failed": failed_count,
+            "confirmed_delivered": delivered_count,
+            "bounced": bounced_count,
+            "complained": complained_count,
+        },
+        "recent_events": [
+            {
+                "id": r.id,
+                "action": r.action,
+                "target_id": r.target_id,
+                "outcome": r.outcome,
+                "details": r.details,
+                "created_at": r.created_at,
+            }
+            for r in rows
+        ],
+    }

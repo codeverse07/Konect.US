@@ -57,13 +57,72 @@ class Settings(BaseSettings):
     # Rate limit defaults
     RATE_LIMIT_REQUESTS_PER_MINUTE: int = 120
 
-    # Optional SMTP / Resend email delivery
+    # Transactional Email Delivery (Resend in production, SMTP in local dev)
     RESEND_API_KEY: str = ""
+    RESEND_WEBHOOK_SECRET: str = ""
+    EMAIL_FROM_NAME: str = "Konect.US"
+    EMAIL_FROM_ADDRESS: str = ""
+    EMAIL_REPLY_TO: str = ""
+    EMAIL_TIMEOUT_SECONDS: int = 15
+    EMAIL_MAX_RETRIES: int = 2
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
     SMTP_PASSWORD: str = ""
     SMTP_FROM: str = "noreply@konect.us"
+
+    @property
+    def is_production(self) -> bool:
+        return self.APP_ENV.lower().strip() == "production"
+
+    @property
+    def effective_sender_email(self) -> str:
+        if self.EMAIL_FROM_ADDRESS.strip():
+            return self.EMAIL_FROM_ADDRESS.strip()
+        smtp_from = self.SMTP_FROM.strip()
+        if self.is_production and self.RESEND_API_KEY.strip():
+            # Ensure Resend production never accidentally sends with a webmail address
+            if smtp_from and not smtp_from.lower().endswith("@gmail.com"):
+                return smtp_from
+            return "noreply@konect.us"
+        return smtp_from or self.SMTP_USER.strip() or "noreply@konect.us"
+
+    @property
+    def effective_reply_to(self) -> str:
+        return self.EMAIL_REPLY_TO.strip() or self.effective_sender_email
+
+    def validate_email_configuration(self) -> dict:
+        warnings: List[str] = []
+        sender = self.effective_sender_email
+        sender_domain = sender.split("@")[-1].lower() if "@" in sender else ""
+        has_resend = bool(self.RESEND_API_KEY.strip())
+        has_smtp = bool(self.SMTP_HOST.strip())
+        has_webhook_secret = bool(self.RESEND_WEBHOOK_SECRET.strip())
+
+        if self.is_production:
+            mode = "production_resend" if has_resend else "unconfigured"
+            if not has_resend:
+                warnings.append("RESEND_API_KEY is missing in production; transactional emails cannot be sent.")
+            if sender_domain != "konect.us":
+                warnings.append(f"Sender domain '{sender_domain}' does not match verified konect.us domain.")
+            if not has_webhook_secret:
+                warnings.append("RESEND_WEBHOOK_SECRET is not set; Resend delivery/bounce webhook verification is disabled.")
+            if "localhost" in self.FRONTEND_URL or "127.0.0.1" in self.FRONTEND_URL:
+                warnings.append("FRONTEND_URL still points to localhost in production.")
+        else:
+            mode = "development_resend" if has_resend else ("development_smtp" if has_smtp else "development_preview")
+
+        return {
+            "mode": mode,
+            "is_production": self.is_production,
+            "resend_configured": has_resend,
+            "smtp_configured": has_smtp,
+            "webhook_secret_configured": has_webhook_secret,
+            "sender": f"{self.EMAIL_FROM_NAME} <{sender}>",
+            "reply_to": self.effective_reply_to,
+            "frontend_url": self.FRONTEND_URL.rstrip("/"),
+            "warnings": warnings,
+        }
 
     @property
     def cors_origin_list(self) -> List[str]:

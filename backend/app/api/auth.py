@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import logging
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
@@ -6,7 +7,11 @@ from app.api.deps import check_rate_limit, get_current_user
 from app.core.audit import record_audit
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.mailer import render_transactional_html, send_transactional_email
+from app.core.mailer import (
+    record_email_audit,
+    render_transactional_html,
+    send_transactional_email_detailed,
+)
 from app.core.websocket import ws_manager
 from app.models.harmony import Notification
 from app.core.security import (
@@ -29,6 +34,7 @@ from app.schemas.auth import (
 )
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
+logger = logging.getLogger("konect.auth")
 settings = get_settings()
 
 
@@ -81,12 +87,14 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
     for scope in ("sanctuary_memory", "bridge_ai", "shared_insights"):
         db.add(ConsentRecord(user_id=user.id, scope=scope, granted=True))
 
+    current_settings = get_settings()
     raw_token = generate_secure_token()
+    token_hash = hash_token(raw_token)
     db.add(
         AuthToken(
             user_id=user.id,
             token_type="email_verify",
-            token_hash=hash_token(raw_token),
+            token_hash=token_hash,
             expires_at=datetime.now(timezone.utc) + timedelta(hours=24),
         )
     )
@@ -101,7 +109,7 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
     db.commit()
 
     sent_email = False
-    verify_url = f"{settings.FRONTEND_URL.rstrip('/')}/?verify={raw_token}"
+    verify_url = f"{current_settings.FRONTEND_URL.rstrip('/')}/?verify={raw_token}"
     text_body = (
         f"Hi {payload.display_name.strip()},\n\n"
         f"Thank you for creating your Konect.US account. Please confirm your email address using the link below:\n\n"
@@ -119,13 +127,18 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         footer_note="This confirmation expires in 24 hours. If you did not sign up for Konect.US, you can safely ignore this email.",
     )
     try:
-        sent_email = send_transactional_email(
+        email_res = send_transactional_email_detailed(
             user.email,
             "Confirm your email for Konect.US",
             text_body,
             html_body=html_body,
+            category="email_verification",
+            idempotency_key=f"verify-{token_hash[:24]}",
         )
-    except Exception:
+        sent_email = email_res.accepted
+        record_email_audit(db, category="email_verification", result=email_res, actor_user_id=user.id)
+    except Exception as exc:
+        logger.error("Unexpected error dispatching verification email: %s", type(exc).__name__)
         sent_email = False
 
     return RegisterResponse(
@@ -133,7 +146,7 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         email=user.email,
         username=user.username,
         is_verified=user.is_verified,
-        verification_token_preview=raw_token if (not sent_email and settings.APP_ENV == "development") else None,
+        verification_token_preview=raw_token if (not sent_email and not current_settings.is_production and current_settings.APP_ENV == "development") else None,
         message=(
             "Account created. Check your email for the verification token."
             if sent_email
@@ -185,6 +198,8 @@ async def verify_email(payload: VerifyEmailRequest, db: Session = Depends(get_db
         pending_inv.status = "pending_approval"
         cand_name = pending_inv.candidate_name or user.email
 
+        current_settings = get_settings()
+        admin_url = f"{current_settings.FRONTEND_URL.rstrip('/')}/admin"
         admins = db.query(User).filter(User.is_admin.is_(True), User.is_active.is_(True), User.is_deleted.is_(False)).all()
         for adm in admins:
             notif = Notification(
@@ -205,14 +220,32 @@ async def verify_email(payload: VerifyEmailRequest, db: Session = Depends(get_db
                     "admin_invite_id": pending_inv.id,
                 },
             )
+            adm_prof = db.query(Profile).filter(Profile.user_id == adm.id).first()
+            adm_greet = adm_prof.display_name if adm_prof and adm_prof.display_name else "Administrator"
+            text_notice = (
+                f"Hi {adm_greet},\n\n"
+                f"{cand_name} ({user.email}) has verified their email address and is awaiting approval in the Konect.US Admin Console.\n\n"
+                f"Review in Admin Console:\n{admin_url}\n"
+            )
+            html_notice = render_transactional_html(
+                greeting=f"Hi {adm_greet},",
+                intro=f"{cand_name} ({user.email}) has verified their email address and is ready in the Admin Console to be approved or cancelled.",
+                action_label="Review in Admin Console",
+                action_url=admin_url,
+                footer_note="You are receiving this notice because you are an active Konect.US Administrator.",
+            )
             try:
-                send_transactional_email(
+                email_res = send_transactional_email_detailed(
                     adm.email,
                     "Konect.US: Admin Onboarding Ready for Approval",
-                    f"{cand_name} ({user.email}) has verified their email token and is waiting in your Admin Console to be approved or cancelled.",
+                    text_notice,
+                    html_body=html_notice,
+                    category="admin_pending_notify",
+                    idempotency_key=f"adm-pending-{pending_inv.id}-{adm.id}",
                 )
-            except Exception:
-                pass
+                record_email_audit(db, category="admin_pending_notify", result=email_res, actor_user_id=user.id)
+            except Exception as exc:
+                logger.error("Unexpected error sending admin onboarding alert: %s", type(exc).__name__)
 
     record_audit(db, action="email_verified", target_type="user", target_id=user.id, actor_user_id=user.id)
     db.commit()
@@ -306,15 +339,17 @@ def logout(current_user: User = Depends(get_current_user), db: Session = Depends
 @router.post("/forgot-password")
 def forgot_password(payload: ForgotPasswordRequest, request: Request, db: Session = Depends(get_db)):
     check_rate_limit(request)
+    current_settings = get_settings()
     user = db.query(User).filter(User.email == payload.email.lower().strip(), User.is_deleted.is_(False)).first()
     token_preview = None
     if user:
         raw_token = generate_secure_token()
+        token_hash = hash_token(raw_token)
         db.add(
             AuthToken(
                 user_id=user.id,
                 token_type="password_reset",
-                token_hash=hash_token(raw_token),
+                token_hash=token_hash,
                 expires_at=datetime.now(timezone.utc) + timedelta(hours=2),
             )
         )
@@ -324,7 +359,7 @@ def forgot_password(payload: ForgotPasswordRequest, request: Request, db: Sessio
         prof = db.query(Profile).filter(Profile.user_id == user.id).first()
         greet_name = (prof.display_name if prof and prof.display_name else user.email) if user.is_admin else user.username
         reset_path = "/admin" if user.is_admin else "/"
-        reset_url = f"{settings.FRONTEND_URL.rstrip('/')}{reset_path}?reset={raw_token}"
+        reset_url = f"{current_settings.FRONTEND_URL.rstrip('/')}{reset_path}?reset={raw_token}"
         text_body = (
             f"Hi {greet_name},\n\n"
             f"We received a request to reset your Konect.US password. Open the link below to choose a new password:\n\n"
@@ -342,15 +377,27 @@ def forgot_password(payload: ForgotPasswordRequest, request: Request, db: Sessio
             footer_note="This code expires in 2 hours. If you did not request this, you can safely ignore this message.",
         )
         try:
-            sent_email = send_transactional_email(
+            email_res = send_transactional_email_detailed(
                 user.email,
                 "Reset your Konect.US password",
                 text_body,
                 html_body=html_body,
+                category="password_reset",
+                idempotency_key=f"pwreset-{token_hash[:24]}",
             )
-        except Exception:
+            sent_email = email_res.accepted
+            record_email_audit(db, category="password_reset", result=email_res, actor_user_id=user.id)
+            if not sent_email and email_res.status != "unconfigured":
+                logger.error(
+                    "Password reset email failed for user_id=%s provider=%s status=%s",
+                    user.id,
+                    email_res.provider,
+                    email_res.status,
+                )
+        except Exception as exc:
+            logger.error("Unexpected error sending password reset email for user_id=%s: %s", user.id, type(exc).__name__)
             sent_email = False
-        if not sent_email and settings.APP_ENV == "development":
+        if not sent_email and not current_settings.is_production and current_settings.APP_ENV == "development":
             token_preview = raw_token
     return {
         "message": "If an account exists for that email, password reset instructions have been issued.",
