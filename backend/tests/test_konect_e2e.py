@@ -141,6 +141,15 @@ def test_scenario_2_inner_sanctuary_private_ai_and_persistence(client):
     assert history.status_code == 200
     assert len(history.json()) >= 3  # welcome + user + ai
 
+    # Greeting in Sanctuary should receive a welcoming reply (not boilerplate distress template) & health reports active LLM info
+    greet_res = client.post(f"/api/messaging/rooms/{room_id}/messages", headers=h, json={"content": "hii"})
+    assert greet_res.status_code == 200
+    assert greet_res.json()["ai_message"] is not None
+    assert "harmony" in greet_res.json()["ai_message"]["content"].lower()
+
+    health = client.get("/api/health").json()
+    assert "llm_configured" in health and "active_llm_provider" in health
+
 
 def test_scenario_3_and_5_bridge_mediation_privacy_and_silence(client, db_session):
     user_a = _register_and_login(client, "usera@example.com", "user_a", "User A")

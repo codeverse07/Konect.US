@@ -94,13 +94,21 @@ app.include_router(ws.router)
 
 
 @app.get("/api/health", tags=["Health"])
-def health_check():
+async def health_check():
+    from app.ai_harmony.providers import provider_router
+
+    llm_stat = await provider_router.status()
     return {
         "status": "ok",
         "app": settings.APP_NAME,
         "env": settings.APP_ENV,
         "demo_accounts_enabled": settings.SEED_DEMO_DATA,
         "llm_provider": settings.LLM_PROVIDER,
+        "active_llm_provider": llm_stat["active_provider"],
+        "active_llm_model": llm_stat["active_model"],
+        "llm_configured": bool(
+            llm_stat["openai_configured"] or llm_stat["gemini_configured"] or llm_stat["anthropic_configured"]
+        ),
     }
 
 

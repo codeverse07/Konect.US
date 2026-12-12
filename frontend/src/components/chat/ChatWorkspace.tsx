@@ -104,6 +104,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const typingTimeoutRef = useRef<number | undefined>(undefined);
   const loadSeqRef = useRef(0);
   const lastTypingSentRef = useRef(0);
+  const aiFallbackTimersRef = useRef<number[]>([]);
+  const aiResolvedRef = useRef(true);
   const voiceOverlayOpenRef = useRef(voiceOverlayOpen);
   const autoSpeakRef = useRef(voice.autoSpeak);
   const pendingOptimisticIdsRef = useRef<Set<string>>(new Set());
@@ -144,6 +146,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     }
   };
 
+  const clearAiFallbackTimers = () => {
+    aiFallbackTimersRef.current.forEach((t) => window.clearTimeout(t));
+    aiFallbackTimersRef.current = [];
+  };
+
   useEffect(() => {
     if (!roomId) return;
     setMessages([]);
@@ -151,6 +158,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setEditingId(null);
     setTypingUser(null);
     setAiThinking(false);
+    aiResolvedRef.current = true;
+    clearAiFallbackTimers();
     pendingOptimisticIdsRef.current.clear();
 
     loadMessages(false);
@@ -165,6 +174,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       if (ev.room_id && ev.room_id !== roomId) return;
       if (ev.type === "ai_thinking") {
         setAiThinking(!!ev.thinking);
+        if (!ev.thinking) {
+          aiResolvedRef.current = true;
+          clearAiFallbackTimers();
+        }
+        return;
+      }
+      if (ev.type === "ai_error") {
+        aiResolvedRef.current = true;
+        clearAiFallbackTimers();
+        setAiThinking(false);
+        setErrorMsg(ev.detail || "Harmony could not respond right now.");
         return;
       }
       if (ev.type === "message" && ev.message) {
@@ -189,6 +209,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           api.post(`/api/messaging/rooms/${roomId}/read`).catch(() => {});
         }
         if (incoming.sender_type === "ai") {
+          aiResolvedRef.current = true;
+          clearAiFallbackTimers();
           setAiThinking(false);
           setAiStateLabel("active");
           if (voiceOverlayOpenRef.current && autoSpeakRef.current) {
@@ -214,21 +236,28 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         setAiEnabled(!!ev.ai_enabled);
         setAiStateLabel(ev.ai_enabled ? "active" : "paused");
       } else if (ev.type === "harmony_decision") {
+        aiResolvedRef.current = true;
+        clearAiFallbackTimers();
         setAiThinking(false);
         if (ev.decision_type === "SILENCE" || ev.decision_type === "WAIT") {
           setAiStateLabel("silent");
         }
       } else if (ev.type === "session_terminated") {
+        aiResolvedRef.current = true;
+        clearAiFallbackTimers();
         setIsTerminated(true);
         setAiThinking(false);
         showToast("Conversation ended", "info");
       } else if (ev.type === "safety_freeze") {
+        aiResolvedRef.current = true;
+        clearAiFallbackTimers();
         setAiThinking(false);
         loadMessages(true);
       }
     });
     return () => {
       unsub();
+      clearAiFallbackTimers();
       window.clearTimeout(typingTimeoutRef.current);
     };
   }, [roomId]);
@@ -296,6 +325,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         });
       }
       if (res.ai_message) {
+        aiResolvedRef.current = true;
+        clearAiFallbackTimers();
         setAiThinking(false);
         setMessages((prev) =>
           prev.some((m) => m.id === res.ai_message.id) ? prev : [...prev, res.ai_message]
@@ -304,7 +335,21 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         if ((speakReplyIfVoice || voiceOverlayOpenRef.current) && autoSpeakRef.current) {
           voice.speakText(res.ai_message.content);
         }
-      } else if (!res.ai_pending && aiEnabled) {
+      } else if (res.ai_pending) {
+        // Fallback sync in case a WebSocket frame is delayed or dropped behind proxies
+        aiResolvedRef.current = false;
+        clearAiFallbackTimers();
+        const t1 = window.setTimeout(() => {
+          if (!aiResolvedRef.current) loadMessages(true);
+        }, 4500);
+        const t2 = window.setTimeout(() => {
+          if (!aiResolvedRef.current) {
+            loadMessages(true);
+            setAiThinking(false);
+          }
+        }, 9500);
+        aiFallbackTimersRef.current.push(t1, t2);
+      } else if (aiEnabled) {
         setAiThinking(false);
       }
     } catch (err: any) {

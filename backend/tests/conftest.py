@@ -17,6 +17,7 @@ os.environ["HARMONY_MIN_MESSAGES_BETWEEN_INTERVENTIONS"] = "1"
 
 from app.core.database import Base, get_db  # noqa: E402
 from app.main import app as fastapi_app  # noqa: E402
+import app.api.messaging as messaging_module  # noqa: E402
 import app.api.ws as ws_module  # noqa: E402
 import app.models  # noqa: E402, F401
 
@@ -52,10 +53,13 @@ def client():
     Base.metadata.create_all(bind=engine)
     fastapi_app.dependency_overrides[get_db] = override_get_db
     orig_ws_session = ws_module.SessionLocal
+    orig_msg_session = messaging_module.SessionLocal
     ws_module.SessionLocal = TestingSessionLocal
+    messaging_module.SessionLocal = TestingSessionLocal
     with TestClient(fastapi_app) as c:
         yield c
     ws_module.SessionLocal = orig_ws_session
+    messaging_module.SessionLocal = orig_msg_session
     fastapi_app.dependency_overrides.clear()
     Base.metadata.drop_all(bind=engine)
 

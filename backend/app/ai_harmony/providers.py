@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from abc import ABC, abstractmethod
@@ -10,6 +11,8 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from app.core.config import get_settings
+
+logger = logging.getLogger("konect.harmony.providers")
 
 
 @dataclass
@@ -65,9 +68,14 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             resp = await client.post(f"{self.base_url}/chat/completions", json=payload, headers=headers)
+            if resp.status_code == 400 and "response_format" in payload:
+                payload.pop("response_format", None)
+                resp = await client.post(f"{self.base_url}/chat/completions", json=payload, headers=headers)
             resp.raise_for_status()
             data = resp.json()
-        text = data["choices"][0]["message"]["content"]
+        text = (data["choices"][0]["message"].get("content") or "").strip()
+        if not text:
+            raise ValueError("OpenAI-compatible provider returned empty content.")
         tokens = int(data.get("usage", {}).get("total_tokens", 0))
         return LLMResult(
             text=text,
@@ -320,7 +328,20 @@ def _extract_concerns(raw: str) -> List[str]:
 def _compose_grounded_reply(
     mode: str, task: str, latest: str, emotion: str, alt_emotion: str, evidence: str, full_prompt: str
 ) -> str:
+    lower = (latest or "").strip().lower()
+    words = lower.split()
+
     if "sanctuary" in task or mode == "reflect":
+        if len(words) <= 3 and any(g in lower for g in ("hi", "hii", "hello", "hey")):
+            return (
+                "Hi—I'm Harmony, your private reflection companion. This space is yours alone. "
+                "What's been on your mind today, or how are you arriving right now?"
+            )
+        if any(k in lower for k in ("secret", "private", "confidential", "trust")):
+            return (
+                "Everything you share in Inner Sanctuary stays strictly private to your account and is never shown "
+                "in shared rooms. Whenever you're ready, feel free to share what's weighing on you, and we can reflect on it together."
+            )
         return (
             f"Thank you for sharing this openly. Based on what you wrote, it sounds like you may be experiencing "
             f"{emotion} (or possibly {alt_emotion}), especially around {evidence}. Am I understanding that accurately?\n\n"
@@ -429,7 +450,13 @@ class ProviderRouter:
                     continue
             try:
                 return await provider.generate(system_prompt, user_prompt, temperature, json_mode)
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "LLM provider=%s model=%s failed (%s); trying next candidate/fallback.",
+                    provider.name,
+                    provider.model,
+                    type(exc).__name__,
+                )
                 continue
 
         return await self.fallback.generate(system_prompt, user_prompt, temperature, json_mode)

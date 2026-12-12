@@ -1,10 +1,13 @@
 import asyncio
 from datetime import datetime, timezone
+import logging
 from typing import Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.ai_harmony.graph import execute_harmony_pipeline
+
+logger = logging.getLogger("konect.messaging")
 from app.api.deps import get_current_user, require_non_admin_user, require_room_access
 from app.core.audit import record_audit
 from app.core.database import SessionLocal, get_db
@@ -298,40 +301,53 @@ async def _process_harmony_for_message(
         intervention.output_message_id = ai_msg.id
         ai_out = serialize_message(db, ai_msg)
 
+    participant_ids = [
+        p.user_id
+        for p in db.query(RoomParticipant)
+        .filter(RoomParticipant.room_id == room.id, RoomParticipant.left_at.is_(None))
+        .all()
+    ]
     db.commit()
 
-    # Broadcast AFTER db.commit() so any client refetch sees committed rows
+    async def _emit_to_room_and_users(event: Dict) -> None:
+        await ws_manager.broadcast_to_room(room.id, event)
+        for uid in participant_ids:
+            ws_manager.ensure_user_joined_room(uid, room.id)
+            await ws_manager.send_to_user(uid, event)
+
+    # Broadcast AFTER db.commit() so any client refetch sees committed rows;
+    # send to both room sockets and user sockets to avoid join_room race conditions.
     if ai_out is not None:
-        await ws_manager.broadcast_to_room(
-            room.id,
-            {"type": "message", "room_id": room.id, "message": ai_out.model_dump(mode="json")},
-        )
+        await _emit_to_room_and_users({"type": "message", "room_id": room.id, "message": ai_out.model_dump(mode="json")})
     else:
-        await ws_manager.broadcast_to_room(
-            room.id,
+        await _emit_to_room_and_users(
             {
                 "type": "harmony_decision",
                 "room_id": room.id,
                 "decision_type": decision.decision_type,
                 "reason": decision.reason,
                 "intervention_id": intervention.id,
-            },
+            }
         )
     if decision.decision_type == "ESCALATE":
-        await ws_manager.broadcast_to_room(
-            room.id,
-            {"type": "safety_freeze", "room_id": room.id, "reason": decision.reason},
-        )
+        await _emit_to_room_and_users({"type": "safety_freeze", "room_id": room.id, "reason": decision.reason})
 
     return decision, intervention, ai_out
 
 
 async def _run_harmony_background(room_id: str, conv_id: str, msg_id: str, acting_user_id: str) -> None:
     db = SessionLocal()
+    participant_ids = [acting_user_id]
     try:
         room = db.query(Room).filter(Room.id == room_id).first()
         conv = db.query(Conversation).filter(Conversation.id == conv_id).first()
         user_msg = db.query(Message).filter(Message.id == msg_id).first()
+        participant_ids = [
+            p.user_id
+            for p in db.query(RoomParticipant)
+            .filter(RoomParticipant.room_id == room_id, RoomParticipant.left_at.is_(None))
+            .all()
+        ] or [acting_user_id]
         if room and conv and user_msg:
             await _process_harmony_for_message(
                 db,
@@ -340,14 +356,22 @@ async def _run_harmony_background(room_id: str, conv_id: str, msg_id: str, actin
                 user_msg=user_msg,
                 acting_user_id=acting_user_id,
             )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.exception("AI Harmony background processing failed for room=%s: %s", room_id, type(exc).__name__)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        err_ev = {"type": "ai_error", "room_id": room_id, "detail": "Harmony could not respond right now. Please try again."}
+        await ws_manager.broadcast_to_room(room_id, err_ev)
+        for uid in participant_ids:
+            await ws_manager.send_to_user(uid, err_ev)
     finally:
         db.close()
-        await ws_manager.broadcast_to_room(
-            room_id,
-            {"type": "ai_thinking", "room_id": room_id, "thinking": False},
-        )
+        done_ev = {"type": "ai_thinking", "room_id": room_id, "thinking": False}
+        await ws_manager.broadcast_to_room(room_id, done_ev)
+        for uid in participant_ids:
+            await ws_manager.send_to_user(uid, done_ev)
 
 
 @router.post("/rooms/{room_id}/messages", response_model=Dict)
