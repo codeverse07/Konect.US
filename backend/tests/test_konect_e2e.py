@@ -149,6 +149,20 @@ def test_scenario_2_inner_sanctuary_private_ai_and_persistence(client):
 
     health = client.get("/api/health").json()
     assert "llm_configured" in health and "active_llm_provider" in health
+    assert "active_llm_base_url" in health and "last_llm_error" in health
+
+    # Groq gsk_ key with default OpenAI URL/model auto-routes to Groq API
+    from app.core.config import Settings
+    from app.ai_harmony.providers import _compose_grounded_reply
+
+    groq_auto = Settings(OPENAI_API_KEY="gsk_mock_groq_key")
+    assert groq_auto.effective_openai_base_url == "https://api.groq.com/openai/v1"
+    assert groq_auto.effective_openai_model == "openai/gpt-oss-20b"
+
+    # Connect-mode fallback adapts to topic instead of repeating a single static line
+    r_day = _compose_grounded_reply("connect", "bridge_facilitation", "soo how is the day today", "curiosity", "calm", "open", "")
+    r_none = _compose_grounded_reply("connect", "bridge_facilitation", "we have different views what to share i dont know it", "thoughtful", "calm", "open", "")
+    assert r_day != r_none
 
 
 def test_scenario_3_and_5_bridge_mediation_privacy_and_silence(client, db_session):

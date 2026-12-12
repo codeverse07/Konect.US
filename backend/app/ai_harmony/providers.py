@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -67,10 +68,16 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             payload["response_format"] = {"type": "json_object"}
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(f"{self.base_url}/chat/completions", json=payload, headers=headers)
-            if resp.status_code == 400 and "response_format" in payload:
-                payload.pop("response_format", None)
+            resp = None
+            for attempt in range(2):
                 resp = await client.post(f"{self.base_url}/chat/completions", json=payload, headers=headers)
+                if resp.status_code == 400 and "response_format" in payload:
+                    payload.pop("response_format", None)
+                    resp = await client.post(f"{self.base_url}/chat/completions", json=payload, headers=headers)
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                    await asyncio.sleep(1.0)
+                    continue
+                break
             resp.raise_for_status()
             data = resp.json()
         text = (data["choices"][0]["message"].get("content") or "").strip()
@@ -350,10 +357,20 @@ def _compose_grounded_reply(
             f"replace human or professional support.)"
         )
     if mode == "connect":
+        if any(k in lower for k in ("no idea", "what to discuss", "what to share", "different topic", "no such", "nothing more", "not know")):
+            return (
+                "No worries if nothing heavy comes to mind—sometimes a fresh prompt helps. "
+                "Would either of you like to share one thing you're looking forward to this week, or a goal you're currently working toward?"
+            )
+        if any(k in lower for k in ("how is", "how's", "day today", "not so good", "not so bad")):
+            return (
+                "Thanks for checking in with each other honestly. When days feel mixed like that, "
+                "what's one small win or bright spot you've noticed today, even if minor?"
+            )
+        snippet = latest.strip()[:90]
         return (
-            "I notice both of you are bringing thoughtful experiences to this conversation. "
-            "To help deepen the connection: what is one value or personal experience behind your view here that the "
-            "other person might not know yet?"
+            f"Picking up on \"{snippet}\"—what drew your attention to that right now, "
+            "and how does the other person see it from their perspective?"
         )
     if mode == "resolve":
         return (
@@ -362,6 +379,11 @@ def _compose_grounded_reply(
             "concrete need that must be respected in any next step?"
         )
     # understand mode
+    if any(k in lower for k in ("no idea", "what to discuss", "what to share", "different topic", "no such")):
+        return (
+            "It's completely okay to take a breath or pick a simpler topic. "
+            "What is one everyday question or topic you'd both actually enjoy exploring right now?"
+        )
     return (
         f"It sounds like there might be {emotion} here (or perhaps {alt_emotion}) because feeling heard matters deeply. "
         "Am I understanding that correctly?\n\n"
@@ -394,6 +416,7 @@ class ProviderRouter:
 
     def __init__(self):
         self.fallback = LocalStructuredProvider()
+        self.last_error: str = ""
 
     def _configured_candidates(self) -> List[BaseLLMProvider]:
         s = get_settings()
@@ -402,7 +425,14 @@ class ProviderRouter:
 
         def add_openai():
             if s.OPENAI_API_KEY:
-                candidates.append(OpenAICompatibleProvider(s.OPENAI_API_KEY, s.OPENAI_BASE_URL, s.OPENAI_MODEL, s.LLM_TIMEOUT_SECONDS))
+                candidates.append(
+                    OpenAICompatibleProvider(
+                        s.OPENAI_API_KEY,
+                        s.effective_openai_base_url,
+                        s.effective_openai_model,
+                        s.LLM_TIMEOUT_SECONDS,
+                    )
+                )
 
         def add_gemini():
             if s.GEMINI_API_KEY:
@@ -449,13 +479,18 @@ class ProviderRouter:
                 if not await provider.is_reachable():
                     continue
             try:
-                return await provider.generate(system_prompt, user_prompt, temperature, json_mode)
+                res = await provider.generate(system_prompt, user_prompt, temperature, json_mode)
+                self.last_error = ""
+                return res
             except Exception as exc:
+                status_part = f"_{exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else ""
+                err_label = f"{provider.name}{status_part}:{type(exc).__name__}"
+                self.last_error = err_label
                 logger.warning(
                     "LLM provider=%s model=%s failed (%s); trying next candidate/fallback.",
                     provider.name,
                     provider.model,
-                    type(exc).__name__,
+                    err_label,
                 )
                 continue
 
@@ -469,9 +504,10 @@ class ProviderRouter:
 
         active = "local_fallback"
         model = self.fallback.model
+        base_url = ""
         if s.LLM_PROVIDER.lower() != "local_fallback":
             if s.OPENAI_API_KEY and s.LLM_PROVIDER.lower() in ("auto", "openai"):
-                active, model = "openai", s.OPENAI_MODEL
+                active, model, base_url = "openai", s.effective_openai_model, s.effective_openai_base_url
             elif s.GEMINI_API_KEY and s.LLM_PROVIDER.lower() in ("auto", "gemini"):
                 active, model = "gemini", s.GEMINI_MODEL
             elif s.ANTHROPIC_API_KEY and s.LLM_PROVIDER.lower() in ("auto", "anthropic"):
@@ -483,6 +519,8 @@ class ProviderRouter:
             "configured_mode": s.LLM_PROVIDER,
             "active_provider": active,
             "active_model": model,
+            "active_base_url": base_url,
+            "last_error": self.last_error,
             "ollama_reachable": ollama_up,
             "openai_configured": bool(s.OPENAI_API_KEY),
             "gemini_configured": bool(s.GEMINI_API_KEY),

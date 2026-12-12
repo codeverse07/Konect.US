@@ -106,6 +106,8 @@ async def health_check():
         "llm_provider": settings.LLM_PROVIDER,
         "active_llm_provider": llm_stat["active_provider"],
         "active_llm_model": llm_stat["active_model"],
+        "active_llm_base_url": llm_stat.get("active_base_url", ""),
+        "last_llm_error": llm_stat.get("last_error", ""),
         "llm_configured": bool(
             llm_stat["openai_configured"] or llm_stat["gemini_configured"] or llm_stat["anthropic_configured"]
         ),

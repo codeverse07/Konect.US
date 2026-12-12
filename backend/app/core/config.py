@@ -37,6 +37,20 @@ class Settings(BaseSettings):
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     OPENAI_MODEL: str = "gpt-4o-mini"
 
+    @property
+    def effective_openai_base_url(self) -> str:
+        base = (self.OPENAI_BASE_URL or "https://api.openai.com/v1").strip().rstrip("/")
+        if self.OPENAI_API_KEY.strip().startswith("gsk_") and base == "https://api.openai.com/v1":
+            return "https://api.groq.com/openai/v1"
+        return base
+
+    @property
+    def effective_openai_model(self) -> str:
+        model = (self.OPENAI_MODEL or "gpt-4o-mini").strip()
+        if self.OPENAI_API_KEY.strip().startswith("gsk_") and model == "gpt-4o-mini":
+            return "openai/gpt-oss-20b"
+        return model
+
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
 
