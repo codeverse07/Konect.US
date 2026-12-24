@@ -59,7 +59,10 @@ class PreferencesUpdate(BaseModel):
 
 
 class ConsentUpdateRequest(BaseModel):
-    scope: str = Field(..., pattern=r"^(sanctuary_memory|bridge_ai|shared_insights|research_anonymized)$")
+    scope: str = Field(
+        ...,
+        pattern=r"^(sanctuary_memory|bridge_ai|shared_insights|research_anonymized|personality_personalization|personality_behavioral_learning)$",
+    )
     granted: bool
     context_ref: Optional[str] = None
 

@@ -17,6 +17,12 @@ FORBIDDEN_CERTAINTY_PATTERNS = [
     r"\bas your therapist\b",
 ]
 
+FORBIDDEN_PERSONALITY_LEAK_PATTERNS = [
+    r"\byour personality (type|assessment|profile|score)\b",
+    r"\bbased on (their|his|her|your) (personality )?(assessment|mbti|score)\b",
+    r"\binferred (trait|personality|profile)\b",
+]
+
 
 def validate_stage6_output(
     *,
@@ -58,6 +64,21 @@ def validate_stage6_output(
                 privacy_leak = True
                 issues.append("Potential unconsented private perspective snippet detected in shared output.")
                 break
+
+    # 1b. Stage 1B Personality Privacy Leak Check (never disclose private type labels or assessments in shared rooms)
+    if context.get("room_type") == "bridge" and not privacy_leak:
+        for tok in context.get("forbidden_personality_tokens", []):
+            if tok and re.search(rf"\b{re.escape(tok)}\b", cleaned):
+                privacy_leak = True
+                issues.append("Private personality preference label must not be disclosed in a shared room.")
+                break
+        if not privacy_leak:
+            lower_draft = cleaned.lower()
+            for pat in FORBIDDEN_PERSONALITY_LEAK_PATTERNS:
+                if re.search(pat, lower_draft):
+                    privacy_leak = True
+                    issues.append("Response referenced private personality assessment or inferred profile data.")
+                    break
 
     # 2. Certainty / Motive Attribution / Anti-Weaponization Check
     lower = cleaned.lower()

@@ -14,6 +14,7 @@ import { DirectMessagesPage } from "./pages/DirectMessagesPage";
 import { HarmonyTelemetryPage } from "./pages/HarmonyTelemetryPage";
 import { SafetySupportPage } from "./pages/SafetySupportPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { PersonalityPage } from "./pages/PersonalityPage";
 import { AdminDashboardPage } from "./pages/AdminDashboardPage";
 
 const AppRoutes: React.FC = () => {
@@ -36,11 +37,12 @@ const AppRoutes: React.FC = () => {
     );
   }
 
-  // Strictly isolated Admin space: no chat, social, onboarding, or user profile features
+  // Strictly isolated Admin space: includes Admin dashboard and Harmony telemetry
   if (user.is_admin) {
     return (
       <Routes>
         <Route path="/admin" element={<AdminDashboardPage />} />
+        <Route path="/harmony" element={<HarmonyTelemetryPage />} />
         <Route path="*" element={<Navigate to="/admin" replace />} />
       </Routes>
     );
@@ -62,7 +64,8 @@ const AppRoutes: React.FC = () => {
       <Route path="/sanctuary" element={<SanctuaryPage />} />
       <Route path="/bridge" element={<BridgePage />} />
       <Route path="/messages" element={<DirectMessagesPage />} />
-      <Route path="/harmony" element={<HarmonyTelemetryPage />} />
+      <Route path="/harmony" element={<Navigate to="/" replace />} />
+      <Route path="/personality" element={<PersonalityPage />} />
       <Route path="/admin" element={<AdminAuthPage lockedNormalUser />} />
       <Route path="/safety" element={<SafetySupportPage />} />
       <Route path="/settings" element={<SettingsPage />} />

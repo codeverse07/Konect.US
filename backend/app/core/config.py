@@ -58,9 +58,25 @@ class Settings(BaseSettings):
     ANTHROPIC_MODEL: str = "claude-3-5-haiku-latest"
 
     # AI Harmony deterministic policy defaults
-    HARMONY_COOLDOWN_SECONDS: int = 10
-    HARMONY_MIN_MESSAGES_BETWEEN_INTERVENTIONS: int = 1
-    HARMONY_CONFIDENCE_THRESHOLD: float = 0.55
+    HARMONY_COOLDOWN_SECONDS: int = 45
+    HARMONY_MIN_MESSAGES_BETWEEN_INTERVENTIONS: int = 3
+    HARMONY_CONFIDENCE_THRESHOLD: float = 0.65
+
+    # Konect.US V2 — Stage 1B Continuous Personality Orchestration Feature Flags
+    # Safe production defaults: engine disabled until explicitly opted in.
+    PERSONALITY_ENGINE_ENABLED: bool = False
+    PERSONALITY_OBSERVATION_ONLY: bool = True
+    PERSONALITY_PERSONALIZED_RESPONSES: bool = False
+    PERSONALITY_ADAPTIVE_INTERVENTIONS: bool = False
+    PERSONALITY_BEHAVIORAL_UPDATES_ENABLED: bool = True
+
+    # Conservative EMA update tuning (P_new = P_old + alpha * (E - P_old))
+    PERSONALITY_EMA_ALPHA_BASELINE: float = 0.02
+    PERSONALITY_EMA_ALPHA_BEHAVIORAL: float = 0.10
+    PERSONALITY_EMA_ALPHA_SITUATIONAL: float = 0.55
+    PERSONALITY_SITUATIONAL_DECAY: float = 0.15
+    PERSONALITY_MIN_EVIDENCE_FOR_PERSONALIZATION: int = 2
+    PERSONALITY_CONFIDENCE_FLOOR: float = 0.45
 
     # Root Admin bootstrap (cannot self-register as admin via public signup)
     ROOT_ADMIN_EMAIL: str = "letsspill.in@gmail.com"
@@ -186,7 +202,7 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> List[str]:
-        return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+        return [o.strip().rstrip("/") for o in self.CORS_ORIGINS.split(",") if o.strip()]
 
     @property
     def admin_email_list(self) -> List[str]:

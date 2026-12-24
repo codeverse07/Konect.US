@@ -238,7 +238,21 @@ async def create_journal(
 ):
     ai_refl = ""
     if payload.request_ai_reflection:
-        ai_refl = await reflect_on_journal(payload.title, payload.content, payload.mood_tag)
+        style_block = ""
+        try:
+            from app.ai_harmony.personality.engine import run_stage1b_realtime
+            b = run_stage1b_realtime(
+                db,
+                room_type="sanctuary",
+                conversation_id=f"journal:{current_user.id}",
+                acting_user_id=current_user.id,
+                participant_ids=[current_user.id],
+                latest_message=payload.content,
+            )
+            style_block = b.policy.to_prompt_block()
+        except Exception:
+            style_block = ""
+        ai_refl = await reflect_on_journal(payload.title, payload.content, payload.mood_tag, style_block=style_block)
 
     entry = JournalEntry(
         user_id=current_user.id,

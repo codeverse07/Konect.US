@@ -23,6 +23,9 @@ class SituationUnderstanding(BaseModel):
     repetitive_discussion: bool = False
     intervention_opportunity: bool = False
     urgency: Literal["low", "medium", "high", "critical"] = "low"
+    # Optional Stage 1B piggybacked cues (0 extra LLM calls; defaulted for V1/fallback compat)
+    behavioral_cues: Dict[str, float] = {}
+    situational_signals: Dict[str, float] = {}
 
 
 class AgentOutput(BaseModel):
@@ -62,6 +65,9 @@ class HarmonyDecision(BaseModel):
     token_count: int = 0
     retry_count: int = 0
     validation_passed: bool = True
+    # Safe V2 Stage 1B telemetry (never contains private partner profile data)
+    personality_mode: str = "disabled"
+    personality_note: str = ""
 
 
 class FeedbackCreate(BaseModel):

@@ -258,3 +258,94 @@ export interface AIInterventionTrace {
     status: string;
   }>;
 }
+
+export interface PersonalityFeatureFlags {
+  personality_engine_enabled: boolean;
+  observation_only: boolean;
+  personalized_responses: boolean;
+  adaptive_interventions: boolean;
+  behavioral_updates_enabled: boolean;
+  effective_mode: "disabled" | "observation_only" | "personalized" | "adaptive";
+}
+
+export interface PersonalityBaselineDim {
+  key: string;
+  score: number;
+  low_letter: string;
+  high_letter: string;
+  low_label: string;
+  high_label: string;
+}
+
+export interface PersonalityBehavioralItem {
+  key: string;
+  low_label: string;
+  high_label: string;
+  score: number;
+  confidence: number;
+  evidence_count: number;
+  locked_by_user: boolean;
+  updated_at: string | null;
+}
+
+export interface PersonalityHistoryItem {
+  id: string;
+  profile_version: number;
+  dimension_level: string;
+  dimension_key: string;
+  old_score: number;
+  new_score: number;
+  delta: number;
+  alpha: number;
+  source: string;
+  reason: string;
+  created_at: string;
+}
+
+export interface PersonalityProfile {
+  disclaimer: string;
+  feature_flags: PersonalityFeatureFlags;
+  consents: {
+    personality_personalization: boolean;
+    personality_behavioral_learning: boolean;
+  };
+  version: number;
+  baseline: {
+    source: string;
+    confidence: number;
+    type_label: string;
+    assessment_completed_at: string | null;
+    dimensions: PersonalityBaselineDim[];
+  };
+  declared_preferences: {
+    depth?: "concise" | "balanced" | "detailed";
+    tone?: "warm_empathetic" | "balanced" | "direct_analytical";
+    structure?: "flexible" | "balanced" | "structured";
+    reasoning?: "examples" | "balanced" | "conceptual";
+  };
+  personal_values: string[];
+  decision_tendencies: Record<string, string>;
+  inferred_behavioral_patterns: PersonalityBehavioralItem[];
+  last_observation_at: string | null;
+  history: PersonalityHistoryItem[];
+}
+
+export interface PersonalityAssessmentPayload {
+  disclaimer: string;
+  scale: Array<{ value: number; label: string }>;
+  total_questions: number;
+  questions: Array<{ id: string; dimension: string; text: string }>;
+}
+
+export interface PersonalityObservation {
+  id: string;
+  source: string;
+  signal_key: string;
+  evidence_value: number;
+  confidence: number;
+  alpha_applied: number;
+  room_type: string;
+  consent_snapshot: boolean;
+  note: string;
+  created_at: string;
+}

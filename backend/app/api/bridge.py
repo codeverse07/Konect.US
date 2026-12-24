@@ -487,8 +487,22 @@ async def update_my_private_perspective(
     persp.core_needs = payload.core_needs.strip()
 
     if payload.ask_ai_coach:
+        style_block = ""
+        try:
+            from app.ai_harmony.personality.engine import run_stage1b_realtime
+            b = run_stage1b_realtime(
+                db,
+                room_type="sanctuary",
+                conversation_id=f"bridge_private:{bridge.id}:{current_user.id}",
+                acting_user_id=current_user.id,
+                participant_ids=[current_user.id],
+                latest_message=persp.raw_narrative,
+            )
+            style_block = b.policy.to_prompt_block()
+        except Exception:
+            style_block = ""
         analysis = await analyze_private_perspective(
-            persp.raw_narrative, persp.feelings_stated, persp.core_needs, bridge.mode
+            persp.raw_narrative, persp.feelings_stated, persp.core_needs, bridge.mode, style_block=style_block
         )
         persp.ai_identified_concerns = analysis["concerns"]
         persp.ai_neutral_reframe = analysis["neutral_reframe"]

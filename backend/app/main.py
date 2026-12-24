@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import admin, auth, bridge, harmony, messaging, notifications, safety, sanctuary, users, webhooks, ws
+from app.api import admin, auth, bridge, harmony, messaging, notifications, personality, safety, sanctuary, users, webhooks, ws
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine
 from app.core.security import hash_password
@@ -89,19 +89,24 @@ app.include_router(messaging.router)
 app.include_router(notifications.router)
 app.include_router(safety.router)
 app.include_router(harmony.router)
+app.include_router(personality.router)
 app.include_router(webhooks.router)
 app.include_router(ws.router)
 
 
 @app.get("/api/health", tags=["Health"])
 async def health_check():
+    from app.ai_harmony.personality.engine import get_feature_flags_snapshot
     from app.ai_harmony.providers import provider_router
+    from app.core.database import engine
 
     llm_stat = await provider_router.status()
+    p_flags = get_feature_flags_snapshot()
     return {
         "status": "ok",
         "app": settings.APP_NAME,
         "env": settings.APP_ENV,
+        "database_dialect": engine.dialect.name,
         "demo_accounts_enabled": settings.SEED_DEMO_DATA,
         "llm_provider": settings.LLM_PROVIDER,
         "active_llm_provider": llm_stat["active_provider"],
@@ -111,6 +116,9 @@ async def health_check():
         "llm_configured": bool(
             llm_stat["openai_configured"] or llm_stat["gemini_configured"] or llm_stat["anthropic_configured"]
         ),
+        "personality_engine_enabled": p_flags["personality_engine_enabled"],
+        "personality_effective_mode": p_flags["effective_mode"],
+        "personality_observation_only": p_flags["observation_only"],
     }
 
 

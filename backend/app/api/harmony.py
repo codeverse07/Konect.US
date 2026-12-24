@@ -36,6 +36,11 @@ def list_room_interventions(
         execs = db.query(AgentExecution).filter(AgentExecution.intervention_id == iv.id).all()
         msgs = db.query(AgentMessage).filter(AgentMessage.intervention_id == iv.id).all()
         tasks = db.query(Task).filter(Task.intervention_id == iv.id).all()
+        safe_trace = dict(iv.trace_json or {})
+        if isinstance(safe_trace.get("personality"), dict):
+            safe_p = dict(safe_trace["personality"])
+            safe_p.pop("llm_understanding_snapshot", None)
+            safe_trace["personality"] = safe_p
         out.append({
             "id": iv.id,
             "gate_route": iv.gate_route,
@@ -53,7 +58,7 @@ def list_room_interventions(
             "retry_count": iv.retry_count,
             "validation_passed": iv.validation_passed,
             "selected_agents": iv.selected_agents,
-            "trace_json": iv.trace_json,
+            "trace_json": safe_trace,
             "created_at": iv.created_at,
             "executions": [
                 {
@@ -148,6 +153,43 @@ def submit_feedback(
     db.add(fb)
     db.commit()
     db.refresh(fb)
+
+    # Optional Stage 1B feedback refinement (respects feature flag & consent; never blocks feedback API)
+    try:
+        from app.ai_harmony.personality.repository import apply_observations_idempotent, get_user_personality_consents
+        from app.ai_harmony.personality.types import EvidenceSignal
+        from app.core.config import get_settings
+
+        s = get_settings()
+        if s.PERSONALITY_ENGINE_ENABLED and s.PERSONALITY_BEHAVIORAL_UPDATES_ENABLED:
+            consents = get_user_personality_consents(db, current_user.id)
+            if consents.get("personality_behavioral_learning") and payload.correction_note.strip():
+                note_low = payload.correction_note.lower()
+                fb_signals = []
+                if any(w in note_low for w in ("too long", "shorter", "more concise", "briefer")):
+                    fb_signals.append(EvidenceSignal(signal_key="conciseness", evidence_value=88.0, confidence=0.85, source="feedback", note="Feedback requested briefer replies"))
+                elif any(w in note_low for w in ("too short", "more detail", "elaborate")):
+                    fb_signals.append(EvidenceSignal(signal_key="conciseness", evidence_value=14.0, confidence=0.85, source="feedback", note="Feedback requested more detail"))
+                if any(w in note_low for w in ("too direct", "too blunt", "gentler", "softer")):
+                    fb_signals.append(EvidenceSignal(signal_key="directness", evidence_value=20.0, confidence=0.85, source="feedback", note="Feedback requested gentler tone"))
+                elif any(w in note_low for w in ("more direct", "less sugarcoat", "straightforward")):
+                    fb_signals.append(EvidenceSignal(signal_key="directness", evidence_value=86.0, confidence=0.85, source="feedback", note="Feedback requested more direct tone"))
+                if fb_signals:
+                    apply_observations_idempotent(
+                        db,
+                        user_id=current_user.id,
+                        room_id=iv.room_id,
+                        conversation_id=iv.conversation_id,
+                        source_message_id=iv.trigger_message_id,
+                        room_type="feedback",
+                        signals=fb_signals,
+                        message_weight=1.0,
+                        consent_snapshot=True,
+                    )
+                    db.commit()
+    except Exception:
+        db.rollback()
+
     return {
         "id": fb.id,
         "helpful": fb.helpful,

@@ -240,8 +240,16 @@ class LocalStructuredProvider(BaseLLMProvider):
 
         if json_mode or "return json" in system_prompt.lower():
             if "situation_understanding" in task:
-                disagreement = any(k in lower for k in ["disagree", "wrong", "never listen", "argue", "unfair", "always"])
-                misunderstanding = any(k in lower for k in ["meant", "understand", "misunderstand", "trying to say", "assume"])
+                disagreement = any(
+                    k in lower
+                    for k in ["disagree", "never listen", "argue", "arguing", "unfair", "unheard", "every time i"]
+                )
+                misunderstanding = any(
+                    k in lower
+                    for k in ["not what i meant", "don't understand", "misunderstand", "trying to say", "you assumed"]
+                )
+                explicit_help = any(k in lower for k in ["@harmony", "@ai", "ai help", "help us"])
+                has_need = disagreement or misunderstanding or explicit_help
                 payload = {
                     "intent": "seek_understanding" if mode == "understand" else ("resolve_conflict" if mode == "resolve" else "connect_or_reflect"),
                     "user_needs": _infer_needs(lower),
@@ -249,12 +257,12 @@ class LocalStructuredProvider(BaseLLMProvider):
                     "confidence": conf,
                     "evidence": evidence,
                     "alternative_interpretation": alt_emotion,
-                    "recommended_action": "ask_clarification" if (misunderstanding or disagreement) else ("explore_common_ground" if mode == "resolve" else "reflect_empathetically"),
+                    "recommended_action": "ask_clarification" if (misunderstanding or disagreement) else ("explore_common_ground" if mode == "resolve" else "observe"),
                     "disagreements": ["perceived mismatch in expectations or communication style"] if disagreement else [],
                     "misunderstandings": ["one or both sides may not feel heard on intent"] if misunderstanding else [],
                     "repetitive_discussion": False,
-                    "intervention_opportunity": True,
-                    "urgency": "medium" if (disagreement or conf >= 0.7) else "low",
+                    "intervention_opportunity": has_need,
+                    "urgency": "medium" if disagreement else "low",
                 }
                 text = json.dumps(payload)
             elif "reframe_perspective" in task:
@@ -309,7 +317,7 @@ def _analyze_signals(lower: str, raw: str) -> tuple[str, str, float, str]:
         return "hopeful openness", "cautious optimism", 0.71, "constructive or appreciative phrasing"
     if "?" in raw:
         return "curiosity", "seeking reassurance or clarity", 0.64, "open question seeking perspective"
-    return "thoughtful reflection", "quiet processing", 0.58, "measured statement without strong distress markers"
+    return "thoughtful reflection", "quiet processing", 0.58, "the point you just raised"
 
 
 def _infer_needs(lower: str) -> List[str]:
@@ -337,59 +345,71 @@ def _compose_grounded_reply(
 ) -> str:
     lower = (latest or "").strip().lower()
     words = lower.split()
+    variant = sum(ord(ch) for ch in lower) % 3
 
     if "sanctuary" in task or mode == "reflect":
         if len(words) <= 3 and any(g in lower for g in ("hi", "hii", "hello", "hey")):
-            return (
-                "Hi—I'm Harmony, your private reflection companion. This space is yours alone. "
-                "What's been on your mind today, or how are you arriving right now?"
+            greetings = (
+                "Hey! Harmony here—good to see you. What's on your mind today?",
+                "Hi—I'm Harmony. Want to talk something through, bounce an idea around, or just unwind?",
+                "Hello from Harmony! This space is yours—take it wherever you feel like going today.",
             )
+            return greetings[variant]
         if any(k in lower for k in ("secret", "private", "confidential", "trust")):
             return (
-                "Everything you share in Inner Sanctuary stays strictly private to your account and is never shown "
-                "in shared rooms. Whenever you're ready, feel free to share what's weighing on you, and we can reflect on it together."
+                "Everything you write here stays private to your account and never enters shared rooms. "
+                "Whenever you're ready, go at your own pace."
             )
-        return (
-            f"Thank you for sharing this openly. Based on what you wrote, it sounds like you may be experiencing "
-            f"{emotion} (or possibly {alt_emotion}), especially around {evidence}. Am I understanding that accurately?\n\n"
-            f"If it feels helpful to explore: what part of this situation feels heaviest for you right now, and what "
-            f"would feeling supported look like? (As an AI companion, I'm here to help you reflect—not to judge or "
-            f"replace human or professional support.)"
+        if any(k in lower for k in ("bored", "interesting", "good mood", "energetic", "chat", "fun")):
+            return (
+                "Love that energy! We could trade hot takes on a movie or tech topic, brainstorm a wild weekend idea, "
+                "or dive into something totally random. Pick the vibe."
+            )
+        if any(k in lower for k in ("pros and cons", "compare", "step by step", "options", "bullet")):
+            return (
+                "Here is a quick way to break that down cleanly:\n"
+                "1. What matters most to you right now?\n"
+                "2. What is the realistic upside vs. downside of each option?\n"
+                "3. Which small next step feels reversible if you want to test it first?"
+            )
+        reflections = (
+            f"Got it—let's look at {evidence} one step at a time. You don't have to untangle everything at once.",
+            f"I'm picking up a note of {emotion} (or maybe {alt_emotion}). Want to focus on one specific angle right now, or just think out loud?",
+            f"Makes sense to pause on that. Between the practical side and what you're feeling underneath, where do you want to start?",
         )
+        return reflections[variant]
+
     if mode == "connect":
         if any(k in lower for k in ("no idea", "what to discuss", "what to share", "different topic", "no such", "nothing more", "not know")):
             return (
-                "No worries if nothing heavy comes to mind—sometimes a fresh prompt helps. "
-                "Would either of you like to share one thing you're looking forward to this week, or a goal you're currently working toward?"
+                "No pressure to pick a heavy topic—a light prompt works too. "
+                "What's one small thing you're both looking forward to this week?"
             )
         if any(k in lower for k in ("how is", "how's", "day today", "not so good", "not so bad")):
             return (
-                "Thanks for checking in with each other honestly. When days feel mixed like that, "
-                "what's one small win or bright spot you've noticed today, even if minor?"
+                "Appreciate the honest check-in. On mixed days like that, "
+                "what's one small highlight or breather you each noticed?"
             )
         snippet = latest.strip()[:90]
-        return (
-            f"Picking up on \"{snippet}\"—what drew your attention to that right now, "
-            "and how does the other person see it from their perspective?"
-        )
+        return f"Picking up on \"{snippet}\"—what stands out to each of you about that right now?"
+
     if mode == "resolve":
         return (
-            f"It sounds like there may be {emotion} here ({evidence}), alongside a real desire to move forward fairly. "
-            "Before proposing solutions, let's separate observations from assumptions: could each of you name one "
-            "concrete need that must be respected in any next step?"
+            f"There looks to be some {emotion} mixed in ({evidence}), plus a shared goal of moving forward fairly. "
+            "One helpful reset: each person names one concrete need that matters most before debating solutions."
         )
+
     # understand mode
     if any(k in lower for k in ("no idea", "what to discuss", "what to share", "different topic", "no such")):
         return (
-            "It's completely okay to take a breath or pick a simpler topic. "
-            "What is one everyday question or topic you'd both actually enjoy exploring right now?"
+            "Completely fine to keep it light. What's an everyday topic you'd both genuinely enjoy exploring right now?"
         )
-    return (
-        f"It sounds like there might be {emotion} here (or perhaps {alt_emotion}) because feeling heard matters deeply. "
-        "Am I understanding that correctly?\n\n"
-        "Could we pause for a moment so each person can share what they most hope the other person understands—without "
-        "needing to agree right away?"
+    understand_variants = (
+        f"There may be {emotion} here (or possibly {alt_emotion}). Pausing briefly so each side can state one core point clearly can keep this grounded.",
+        f"Before jumping ahead, {evidence} suggests both intent and impact may be landing differently. Let's clarify the main takeaway each person hoped to share.",
+        f"Feeling heard matters here—especially with {emotion} in the mix. Sharing one key need each without needing instant agreement can help reset.",
     )
+    return understand_variants[variant]
 
 
 def extract_json_object(text: str) -> Optional[Dict[str, Any]]:

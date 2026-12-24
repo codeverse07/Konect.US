@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.ai_harmony.graph import execute_harmony_pipeline
+from app.ai_harmony.personality.engine import run_stage1b_background_learning
 
 logger = logging.getLogger("konect.messaging")
 from app.api.deps import get_current_user, require_non_admin_user, require_room_access
@@ -294,6 +295,8 @@ async def _process_harmony_for_message(
                 "selected_agents": decision.selected_agents,
                 "provider_used": decision.provider_used,
                 "model_used": decision.model_used,
+                "personality_mode": decision.personality_mode,
+                "personality_note": decision.personality_note,
             },
         )
         db.add(ai_msg)
@@ -331,6 +334,45 @@ async def _process_harmony_for_message(
         )
     if decision.decision_type == "ESCALATE":
         await _emit_to_room_and_users({"type": "safety_freeze", "room_id": room.id, "reason": decision.reason})
+
+    # Stage 1B Background Learning Path (post-commit, post-broadcast, idempotent, non-blocking!)
+    # Skipped on REJECT or ESCALATE to never learn from unauthorized or crisis messages.
+    bg_result = {"completed": False, "reason": f"skipped_gate_{intervention.gate_route.lower()}", "observations_added": 0}
+    if intervention.gate_route not in ("REJECT", "ESCALATE"):
+        p_trace = (intervention.trace_json or {}).get("personality") or {}
+        llm_u = p_trace.get("llm_understanding_snapshot")
+        learn_db = SessionLocal()
+        try:
+            bg_result = run_stage1b_background_learning(
+                learn_db,
+                room_id=room.id,
+                room_type=room.room_type,
+                conversation_id=conv.id,
+                user_id=acting_user_id,
+                source_message_id=user_msg.id,
+                latest_message=user_msg.content,
+                llm_understanding=llm_u if isinstance(llm_u, dict) else None,
+            )
+        except Exception as exc:
+            bg_result = {"completed": False, "reason": f"error:{type(exc).__name__}", "observations_added": 0}
+            logger.warning("Post-response personality learning skipped (%s).", type(exc).__name__)
+        finally:
+            learn_db.close()
+
+    # Record honest background learning completion status inside AIIntervention.trace_json
+    try:
+        t_json = dict(intervention.trace_json or {})
+        p_json = dict(t_json.get("personality") or {})
+        p_json["background_learning"] = {
+            "completed": bool(bg_result.get("completed", False)),
+            "reason": str(bg_result.get("reason", "")),
+            "observations_added": int(bg_result.get("observations_added", 0)),
+        }
+        t_json["personality"] = p_json
+        intervention.trace_json = t_json
+        db.commit()
+    except Exception:
+        db.rollback()
 
     return decision, intervention, ai_out
 

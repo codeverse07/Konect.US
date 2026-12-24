@@ -15,6 +15,7 @@ import {
   User as UserIcon,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { KonectLogo } from "../components/common/KonectLogo";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
 
@@ -121,9 +122,7 @@ export const AdminAuthPage: React.FC<AdminAuthPageProps> = ({ lockedNormalUser =
     <div className="konect-ambient-bg min-h-screen w-full text-[var(--text-primary)] flex flex-col">
       <header className="relative z-10 mx-auto flex w-full max-w-5xl items-center justify-between px-6 py-5">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-orange-500 to-brand-700 text-white shadow-lg">
-            <ShieldCheck className="h-5 w-5" />
-          </div>
+          <KonectLogo size="md" />
           <div>
             <span className="text-base sm:text-lg font-bold tracking-tight">Konect.US Admin Portal</span>
             <span className="ml-2 hidden rounded-full border border-orange-500/35 bg-orange-500/10 px-2.5 py-0.5 text-[10px] font-bold text-accent-brand sm:inline-block">

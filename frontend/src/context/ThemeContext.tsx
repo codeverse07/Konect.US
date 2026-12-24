@@ -13,22 +13,17 @@ const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user } = useAuth();
+  // Default to the light, soft-blur desktop & iOS mobile aesthetic.
   const [theme, setTheme] = useState<Theme>(() => {
-    const saved = localStorage.getItem("konect_theme");
-    return saved === "light" ? "light" : "dark";
+    const saved = localStorage.getItem("konect_theme_v2");
+    return saved === "dark" ? "dark" : "light";
   });
-
-  useEffect(() => {
-    if (user?.preferences?.theme) {
-      setTheme(user.preferences.theme);
-    }
-  }, [user?.preferences?.theme]);
 
   useEffect(() => {
     const root = document.documentElement;
     if (theme === "dark") root.classList.add("dark");
     else root.classList.remove("dark");
-    localStorage.setItem("konect_theme", theme);
+    localStorage.setItem("konect_theme_v2", theme);
   }, [theme]);
 
   const toggleTheme = () => {

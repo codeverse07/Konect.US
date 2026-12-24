@@ -42,7 +42,7 @@ export const BridgePage: React.FC = () => {
   const [sessions, setSessions] = useState<BridgeSession[]>([]);
   const [invitations, setInvitations] = useState<BridgeInvitation[]>([]);
   const [activeBridge, setActiveBridge] = useState<BridgeSession | null>(null);
-  const [workspaceTab, setWorkspaceTab] = useState<"private" | "shared">("private");
+  const [workspaceTab, setWorkspaceTab] = useState<"private" | "shared">("shared");
   const [mobileShowDetail, setMobileShowDetail] = useState(!!initialSessionParam);
   const activeBridgeRef = useRef<BridgeSession | null>(null);
   activeBridgeRef.current = activeBridge;
@@ -93,13 +93,10 @@ export const BridgePage: React.FC = () => {
       setActiveBridge(found);
       if (found) {
         const switchedBridge = !prevBridge || prevBridge.id !== found.id;
-        const becameShared = prevBridge?.id === found.id && prevBridge.status !== "active_shared" && found.status === "active_shared";
-        if (becameShared) {
+        if (switchedBridge) {
           setWorkspaceTab("shared");
-        } else if (switchedBridge && ["active_shared", "paused", "concluded", "terminated"].includes(found.status)) {
-          setWorkspaceTab("shared");
-        }
-        if (switchedBridge || prevBridge?.status !== found.status) {
+          loadPrivatePerspective(found.id);
+        } else if (prevBridge?.status !== found.status) {
           loadPrivatePerspective(found.id);
         }
       }
@@ -169,7 +166,7 @@ export const BridgePage: React.FC = () => {
       setCMsg("");
       setSearchParams({ session: created.id });
       await loadAll(created.id);
-      setWorkspaceTab("private");
+      setWorkspaceTab("shared");
       setMobileShowDetail(true);
       showToast(cInvitee.trim() ? "Invitation sent!" : "Conversation created—share your invite link!");
       if (!cInvitee.trim()) setShowInviteModal(true);
@@ -393,7 +390,7 @@ export const BridgePage: React.FC = () => {
             placeholder="Suggest a next step..."
             className="w-full rounded-xl glass-subtle px-2.5 py-1.5 text-xs outline-none"
           />
-          <button type="submit" className="rounded-xl bg-brand-600 px-3 text-xs font-semibold text-white">
+          <button type="submit" className="harmony-cta-gradient rounded-full px-3 text-xs font-semibold">
             Add
           </button>
         </form>
@@ -426,11 +423,12 @@ export const BridgePage: React.FC = () => {
       rightPanel={rightPanel}
       rightPanelTitle="Conversation Info"
       mobileFullScreenChat={mobileShowDetail && !!activeBridge}
+      noScroll={true}
     >
       <div className="flex h-full flex-col bridge-gradient">
-        {/* Top Bar (hidden on mobile when inside an active full-screen chat) */}
+        {/* Top Bar (hidden on mobile when inside an active full-screen chat; reserves room for floating Conversation Info toggle on desktop!) */}
         <div
-          className={`flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3 ${
+          className={`flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3 md:pr-44 ${
             mobileShowDetail && activeBridge ? "hidden md:flex" : "flex"
           }`}
         >
@@ -445,7 +443,7 @@ export const BridgePage: React.FC = () => {
           </div>
           <button
             onClick={() => setShowCreate(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-brand-600 to-harmony-600 px-3.5 py-2 text-xs font-semibold text-white shadow-md"
+            className="harmony-cta-gradient inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
           >
             <Plus className="h-4 w-4" /> New Conversation
           </button>
@@ -464,13 +462,13 @@ export const BridgePage: React.FC = () => {
                   Invitations ({pendingForMe.length})
                 </div>
                 {pendingForMe.map((inv) => (
-                  <div key={inv.id} className="rounded-2xl glass-panel border-brand-400/30 p-3 text-xs space-y-2">
+                  <div key={inv.id} className="rounded-2xl glass-card border-[#e15a56]/30 p-3 text-xs space-y-2">
                     <div className="font-semibold">{inv.bridge_title}</div>
                     <div className="text-[11px] text-[var(--text-secondary)]">From {inv.inviter_name}</div>
                     <div className="flex gap-1.5">
                       <button
                         onClick={() => respondInvitation(inv.id, "accept")}
-                        className="flex-1 rounded-xl bg-brand-600 py-1.5 text-[11px] font-semibold text-white"
+                        className="harmony-cta-gradient flex-1 rounded-full py-1.5 text-[11px] font-semibold"
                       >
                         Accept
                       </button>
@@ -506,8 +504,8 @@ export const BridgePage: React.FC = () => {
                     }}
                     className={`w-full rounded-2xl p-3 text-left transition ${
                       activeBridge?.id === b.id
-                        ? "glass-panel border-brand-400/40"
-                        : "hover:bg-[var(--bg-elevated)]"
+                        ? "glass-card border-[#e15a56]/40"
+                        : "hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
                     }`}
                   >
                     <div className="truncate text-xs font-semibold">{b.title}</div>
@@ -538,7 +536,7 @@ export const BridgePage: React.FC = () => {
                 </p>
                 <button
                   onClick={() => setShowCreate(true)}
-                  className="mt-5 rounded-2xl bg-gradient-to-r from-brand-600 to-harmony-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg"
+                  className="harmony-cta-gradient mt-5 rounded-full px-5 py-2.5 text-sm font-semibold"
                 >
                   Create Conversation
                 </button>
@@ -546,98 +544,98 @@ export const BridgePage: React.FC = () => {
             ) : (
               <>
                 {/* Step Toggle Bar */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] glass-panel px-4 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] glass-panel rounded-none border-x-0 border-t-0 px-4 py-2.5">
                   <div className="flex items-center gap-2">
                     <button
                       onClick={() => setMobileShowDetail(false)}
-                      className="rounded-lg px-2 py-1 text-xs text-[var(--text-secondary)] md:hidden"
+                      className="rounded-full glass-pill px-2.5 py-1 text-xs font-medium md:hidden"
                     >
                       ← List
                     </button>
                     <button
-                      onClick={() => setWorkspaceTab("private")}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                        workspaceTab === "private"
-                          ? "bg-amber-500/20 text-accent-amber border border-amber-500/40"
-                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
+                      onClick={() => setWorkspaceTab("shared")}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                        workspaceTab === "shared"
+                          ? "harmony-cta-gradient"
+                          : "glass-pill text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       }`}
                     >
-                      <Lock className="h-3.5 w-3.5" /> 1. Prepare Privately
+                      <Users className="h-3.5 w-3.5" /> Shared Chat
                     </button>
                     <button
-                      onClick={() => setWorkspaceTab("shared")}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                        workspaceTab === "shared"
-                          ? "bg-teal-500/20 text-accent-harmony border border-teal-500/40"
-                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
+                      onClick={() => setWorkspaceTab("private")}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                        workspaceTab === "private"
+                          ? "harmony-cta-gradient"
+                          : "glass-pill text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       }`}
                     >
-                      <Users className="h-3.5 w-3.5" /> 2. Shared Room
+                      <Lock className="h-3.5 w-3.5" /> Prepare Privately
                     </button>
                   </div>
 
                   <button
                     onClick={() => setShowInviteModal(true)}
-                    className="inline-flex items-center gap-1.5 rounded-xl glass-subtle px-2.5 py-1 text-[11px] font-medium hover:border-brand-400"
+                    className="inline-flex items-center gap-1.5 rounded-full glass-pill px-3 py-1 text-[11px] font-semibold"
                   >
-                    <Link2 className="h-3 w-3 text-brand-400" /> Share Invite
+                    <Link2 className="h-3 w-3 text-accent-brand" /> Share Invite
                   </button>
                 </div>
 
                 {workspaceTab === "private" ? (
                   <div className="flex-1 overflow-y-auto p-4 sm:p-6">
                     <div className="mx-auto max-w-3xl space-y-5">
-                      <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4 text-xs">
-                        <div className="font-bold text-accent-amber flex items-center gap-1.5">
+                      <div className="rounded-2xl glass-card border-[#db4c8a]/30 p-4 text-xs">
+                        <div className="font-bold text-accent-brand flex items-center gap-1.5">
                           <Lock className="h-3.5 w-3.5" /> Your private space — only you can see this
                         </div>
-                        <p className="mt-1 text-[var(--text-secondary)]">
-                          Express what's on your mind freely. Harmony can help turn it into a calm summary, and nothing enters the shared chat until you approve it in step B.
+                        <p className="mt-1 text-[var(--text-secondary)] leading-relaxed">
+                          Express what&apos;s on your mind freely. Harmony can help turn it into a calm summary, and nothing enters the shared chat until you approve it in step B.
                         </p>
                       </div>
 
-                      <form onSubmit={savePrivateAndCoach} className="rounded-3xl glass-panel p-5 sm:p-6 space-y-4">
-                        <div className="text-sm font-semibold">A. Share your perspective privately</div>
+                      <form onSubmit={savePrivateAndCoach} className="rounded-3xl glass-card p-5 sm:p-6 space-y-4">
+                        <div className="text-sm font-bold text-[var(--text-primary)]">A. Share your perspective privately</div>
                         <textarea
                           required
                           rows={4}
                           value={rawNarrative}
                           onChange={(e) => setRawNarrative(e.target.value)}
                           placeholder="What happened from your side? Write honestly without worrying about wording..."
-                          className="w-full rounded-2xl glass-subtle p-3.5 text-sm outline-none focus:border-amber-400"
+                          className="w-full rounded-2xl glass-subtle p-3.5 text-sm outline-none focus:ring-2 focus:ring-[#db4c8a]/35 transition"
                         />
                         <div className="grid sm:grid-cols-2 gap-3">
                           <input
                             value={feelings}
                             onChange={(e) => setFeelings(e.target.value)}
                             placeholder="How did it leave you feeling?"
-                            className="w-full rounded-xl glass-subtle px-3.5 py-2.5 text-sm outline-none"
+                            className="w-full rounded-xl glass-subtle px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-[#db4c8a]/35"
                           />
                           <input
                             value={needs}
                             onChange={(e) => setNeeds(e.target.value)}
                             placeholder="What matters most to you here?"
-                            className="w-full rounded-xl glass-subtle px-3.5 py-2.5 text-sm outline-none"
+                            className="w-full rounded-xl glass-subtle px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-[#db4c8a]/35"
                           />
                         </div>
                         <button
                           type="submit"
                           disabled={savingPriv}
-                          className="inline-flex items-center gap-2 rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-amber-500 transition"
+                          className="harmony-cta-gradient inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-semibold disabled:opacity-50"
                         >
                           <Sparkles className="h-3.5 w-3.5" />
                           {savingPriv ? "Preparing draft..." : "Save & Let Harmony Draft a Calm Summary"}
                         </button>
                       </form>
 
-                      <div className="rounded-3xl glass-panel p-5 sm:p-6 space-y-4 border border-harmony-400/25">
-                        <div className="text-sm font-semibold flex items-center gap-2">
-                          <Check className="h-4 w-4 text-harmony-400" /> B. Choose what you want to share
+                      <div className="rounded-3xl glass-card p-5 sm:p-6 space-y-4 border border-[#8f5cf6]/30">
+                        <div className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
+                          <Check className="h-4 w-4 text-accent-harmony" /> B. Choose what you want to share
                         </div>
 
                         {privatePersp?.ai_identified_concerns?.length ? (
                           <div className="rounded-2xl glass-subtle p-3.5 text-xs space-y-1">
-                            <div className="font-semibold text-harmony-400">Key themes Harmony noticed:</div>
+                            <div className="font-semibold text-accent-harmony">Key themes Harmony noticed:</div>
                             <ul className="list-disc pl-4 text-[var(--text-secondary)]">
                               {privatePersp.ai_identified_concerns.map((c, i) => (
                                 <li key={i}>{c}</li>
@@ -651,20 +649,20 @@ export const BridgePage: React.FC = () => {
                           value={approvedSummary}
                           onChange={(e) => setApprovedSummary(e.target.value)}
                           placeholder="Review or edit the exact summary you feel comfortable sharing..."
-                          className="w-full rounded-2xl glass-subtle p-3.5 text-sm outline-none focus:border-harmony-400"
+                          className="w-full rounded-2xl glass-subtle p-3.5 text-sm outline-none focus:ring-2 focus:ring-[#8f5cf6]/35 transition"
                         />
                         <div className="grid sm:grid-cols-2 gap-3">
                           <input
                             value={sharedNeedsText}
                             onChange={(e) => setSharedNeedsText(e.target.value)}
                             placeholder="Needs you want understood (comma separated)"
-                            className="rounded-xl glass-subtle px-3.5 py-2 text-xs outline-none"
+                            className="rounded-xl glass-subtle px-3.5 py-2 text-xs outline-none focus:ring-2 focus:ring-[#8f5cf6]/35"
                           />
                           <input
                             value={sharedBoundariesText}
                             onChange={(e) => setSharedBoundariesText(e.target.value)}
                             placeholder="Boundaries (comma separated)"
-                            className="rounded-xl glass-subtle px-3.5 py-2 text-xs outline-none"
+                            className="rounded-xl glass-subtle px-3.5 py-2 text-xs outline-none focus:ring-2 focus:ring-[#8f5cf6]/35"
                           />
                         </div>
                         <div className="flex flex-wrap gap-2.5">
@@ -672,7 +670,7 @@ export const BridgePage: React.FC = () => {
                             type="button"
                             onClick={approveAndShare}
                             disabled={sharingConsent || !approvedSummary.trim()}
-                            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-harmony-600 to-brand-600 px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-40 shadow-lg"
+                            className="harmony-cta-gradient inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-semibold disabled:opacity-40"
                           >
                             <CheckCircle2 className="h-4 w-4" />
                             {sharingConsent ? "Sharing..." : "Share & Enter Conversation"}
@@ -680,9 +678,9 @@ export const BridgePage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => setWorkspaceTab("shared")}
-                            className="rounded-xl glass-subtle px-4 py-2.5 text-xs font-medium"
+                            className="rounded-full glass-pill px-4 py-2.5 text-xs font-semibold"
                           >
-                            Go straight to Shared Room
+                            Go straight to Shared Chat
                           </button>
                         </div>
                       </div>
@@ -721,8 +719,8 @@ export const BridgePage: React.FC = () => {
 
       {/* Create Bridge Modal */}
       {showCreate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <form onSubmit={handleCreateBridge} className="w-full max-w-md rounded-3xl glass-panel p-6 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <form onSubmit={handleCreateBridge} className="w-full max-w-md rounded-3xl glass-modal p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold">Start a Shared Conversation</h2>
               <button type="button" onClick={() => setShowCreate(false)}>
@@ -788,7 +786,7 @@ export const BridgePage: React.FC = () => {
               placeholder="Personal invitation note (optional)"
               className="w-full rounded-xl glass-subtle px-3.5 py-2 text-sm outline-none"
             />
-            <button type="submit" className="w-full rounded-xl bg-gradient-to-r from-brand-600 to-harmony-600 py-2.5 text-sm font-semibold text-white">
+            <button type="submit" className="harmony-cta-gradient w-full rounded-full py-2.5 text-sm font-semibold">
               Create & Get Invite Link
             </button>
           </form>
@@ -797,8 +795,8 @@ export const BridgePage: React.FC = () => {
 
       {/* Shareable Invite Link Modal */}
       {showInviteModal && activeBridge && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-3xl glass-panel p-6 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-3xl glass-modal p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold">Invite Someone to "{activeBridge.title}"</h2>
               <button onClick={() => setShowInviteModal(false)}>
@@ -821,7 +819,7 @@ export const BridgePage: React.FC = () => {
               </div>
               <button
                 onClick={() => copyInviteLink(activeBridge.invite_token)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-3.5 py-2 text-xs font-semibold text-white"
+                className="harmony-cta-gradient inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
               >
                 <Copy className="h-3.5 w-3.5" /> Copy Link
               </button>
@@ -832,8 +830,8 @@ export const BridgePage: React.FC = () => {
 
       {/* Safety Modal */}
       {showSafetyModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <form onSubmit={submitSafety} className="w-full max-w-md rounded-3xl glass-panel p-6 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <form onSubmit={submitSafety} className="w-full max-w-md rounded-3xl glass-modal p-6 space-y-4">
             <div className="flex items-center justify-between text-rose-400">
               <h2 className="text-lg font-bold flex items-center gap-2">
                 <ShieldAlert className="h-5 w-5" /> Safety & Human Support

@@ -7,7 +7,7 @@ from app.ai_harmony.providers import extract_json_object, provider_router
 
 
 async def analyze_private_perspective(
-    raw_narrative: str, feelings_stated: str, core_needs: str, mode: str
+    raw_narrative: str, feelings_stated: str, core_needs: str, mode: str, style_block: str = ""
 ) -> Dict[str, Any]:
     """
     Used ONLY inside a single participant's private perspective space.
@@ -26,6 +26,8 @@ async def analyze_private_perspective(
         f"FEELINGS: \"\"\"{feelings_stated}\"\"\"\n"
         f"NEEDS: \"\"\"{core_needs}\"\"\""
     )
+    if style_block:
+        user_prompt += f"\nRESPONSE_STYLE_DIRECTIVES:\n{style_block}"
     res = await provider_router.generate(system_prompt, user_prompt, temperature=0.35, json_mode=True)
     parsed = extract_json_object(res.text) or {}
 
@@ -81,13 +83,15 @@ async def discover_common_ground(
     return {"common_ground_points": points, "summary": summary}
 
 
-async def reflect_on_journal(title: str, content: str, mood_tag: str) -> str:
+async def reflect_on_journal(title: str, content: str, mood_tag: str, style_block: str = "") -> str:
     system_prompt = (
         "You are AI Harmony inside the user's private Inner Sanctuary. Offer a warm, brief (2-3 sentences), "
         "non-judgmental reflection on this journal entry. Ask one gentle reflective question. "
         "Never diagnose or claim clinical authority."
     )
     user_prompt = f"TASK: sanctuary\nMODE: reflect\nTITLE: {title}\nMOOD: {mood_tag}\nLATEST_MESSAGE: \"\"\"{content}\"\"\""
+    if style_block:
+        user_prompt += f"\nRESPONSE_STYLE_DIRECTIVES:\n{style_block}"
     res = await provider_router.generate(system_prompt, user_prompt, temperature=0.45, json_mode=False)
     return res.text.strip()
 

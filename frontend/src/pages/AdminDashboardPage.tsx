@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   Activity,
   CheckCircle2,
@@ -20,6 +21,7 @@ import { useTheme } from "../context/ThemeContext";
 import { useToast } from "../context/ToastContext";
 import { useWS } from "../context/WebSocketContext";
 import { api } from "../lib/api";
+import { KonectLogo } from "../components/common/KonectLogo";
 
 export const AdminDashboardPage: React.FC = () => {
   const { user, logout } = useAuth();
@@ -193,9 +195,7 @@ export const AdminDashboardPage: React.FC = () => {
         {/* Isolated Admin Header Bar */}
         <header className="flex flex-wrap items-center justify-between gap-3 rounded-[28px] glass-panel px-5 py-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-orange-500 to-brand-700 text-white shadow-lg">
-              <ShieldCheck className="h-5 w-5" />
-            </div>
+            <KonectLogo size="md" />
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-base sm:text-lg font-bold">Konect.US Admin Console</h1>
@@ -212,6 +212,12 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
+            <Link
+              to="/harmony"
+              className="inline-flex items-center gap-1.5 rounded-full glass-pill px-3.5 py-2 text-xs font-semibold hover:border-harmony-400 transition"
+            >
+              <Cpu className="h-3.5 w-3.5 text-accent-harmony" /> AI Harmony
+            </Link>
             <button
               onClick={loadAll}
               className="inline-flex items-center gap-1.5 rounded-full glass-pill px-3.5 py-2 text-xs font-semibold hover:border-brand-400 transition"

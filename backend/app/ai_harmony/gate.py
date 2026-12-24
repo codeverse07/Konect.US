@@ -176,10 +176,12 @@ def evaluate_stage0_gate(
         "explicit_call": explicit_call,
     }
 
-    # Check if conflict/misunderstanding markers are present
+    # Check if genuine conflict/misunderstanding markers are present (avoid generic words like "always")
     tension_markers = [
-        "never listen", "always", "you don't understand", "disagree",
-        "unfair", "arguing", "frustrated", "trying to say", "wrong", "blame",
+        "never listen", "you don't understand", "don't understand me", "disagree",
+        "unfair", "arguing", "frustrated", "feel unheard", "not listening",
+        "stop interrupting", "blame me", "blaming me", "trying to say",
+        "missed my point", "you never", "every time i",
     ]
     has_tension = any(t in lower for t in tension_markers)
     signals["has_tension_markers"] = has_tension
@@ -192,16 +194,21 @@ def evaluate_stage0_gate(
                 signals=signals,
             )
         # Short acknowledgements should let humans flow without AI noise
-        if len(lower.split()) <= 4 and "?" not in lower and not has_tension and not imbalance and not repetitive:
+        if len(lower.split()) <= 4 and not has_tension and not imbalance and not repetitive:
             return GateResult(
                 route="SUPPRESS",
                 reason="Brief conversational acknowledgement; deliberate silence preserves natural human flow.",
                 signals=signals,
             )
-        if messages_since_last_intervention < settings.HARMONY_MIN_MESSAGES_BETWEEN_INTERVENTIONS and not has_tension and "?" not in lower:
+        if (
+            messages_since_last_intervention < settings.HARMONY_MIN_MESSAGES_BETWEEN_INTERVENTIONS
+            and not has_tension
+            and not imbalance
+            and not repetitive
+        ):
             return GateResult(
                 route="HOLD",
-                reason="Natural back-and-forth exchange; waiting for more context before speaking.",
+                reason="Natural back-and-forth exchange; waiting for genuine need before speaking.",
                 signals=signals,
             )
 

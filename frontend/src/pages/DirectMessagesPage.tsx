@@ -7,6 +7,11 @@ import { useWS } from "../context/WebSocketContext";
 import { api } from "../lib/api";
 import { RoomSummary, UserSummary } from "../lib/types";
 
+function cleanPreview(text?: string | null): string {
+  if (!text) return "Say hello";
+  return text.replace(/[*_`#>]+/g, "").replace(/\s+/g, " ").trim() || "Say hello";
+}
+
 export const DirectMessagesPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { onlineUsers, subscribe } = useWS();
@@ -80,104 +85,130 @@ export const DirectMessagesPage: React.FC = () => {
   const activeRoom = rooms.find((r) => r.id === activeRoomId);
 
   return (
-    <AppShell mobileFullScreenChat={mobileShowChat && !!activeRoom}>
-      <div className="flex h-full">
+    <AppShell mobileFullScreenChat={mobileShowChat && !!activeRoom} noScroll={true}>
+      <div className="flex h-full min-h-0 flex-col">
+        {/* Consistent Top Header (matching Private Sanctuary & Shared Conversations!) */}
         <div
-          className={`w-full md:w-72 shrink-0 border-r border-[var(--border-subtle)] p-3 flex-col gap-3 ${
+          className={`shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 sm:px-5 py-3 ${
             mobileShowChat && activeRoom ? "hidden md:flex" : "flex"
           }`}
         >
-          <div className="relative">
-            <Search className="absolute left-3 top-2.5 h-4 w-4 text-[var(--text-secondary)]" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search people by name or username..."
-              className="w-full rounded-xl glass-subtle py-2 pl-9 pr-3 text-xs outline-none"
-            />
-          </div>
-
-          {searchResults.length > 0 && (
-            <div className="rounded-2xl glass-panel border-brand-400/30 p-2 space-y-1">
-              {searchResults.map((u) => (
-                <button
-                  key={u.id}
-                  onClick={() => startDirect(u.id)}
-                  className="flex w-full items-center justify-between rounded-xl p-2 text-left text-xs hover:bg-[var(--bg-elevated)]"
-                >
-                  <div>
-                    <div className="font-semibold">{u.display_name}</div>
-                    <div className="text-[var(--text-secondary)]">@{u.username}</div>
-                  </div>
-                  <UserPlus className="h-4 w-4 text-brand-400" />
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="flex-1 overflow-y-auto space-y-1.5">
-            {rooms.length === 0 ? (
-              <p className="py-8 text-center text-xs text-[var(--text-secondary)]">
-                Search for someone above to start a direct conversation.
+          <div className="flex items-center gap-2.5">
+            <MessageCircle className="h-5 w-5 text-accent-rose" />
+            <div>
+              <h1 className="text-base font-bold leading-tight">Direct Messages</h1>
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                Real-time conversations · Other people appear in blue, Harmony AI in violet
               </p>
-            ) : (
-              rooms.map((r) => (
-                <button
-                  key={r.id}
-                  onClick={() => {
-                    setActiveRoomId(r.id);
-                    setSearchParams({ room: r.id });
-                    setMobileShowChat(true);
-                  }}
-                  className={`w-full rounded-2xl p-3 text-left transition ${
-                    activeRoomId === r.id ? "glass-panel border-brand-400/40" : "hover:bg-[var(--bg-elevated)]"
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="truncate text-xs font-semibold">{r.title}</span>
-                    {r.unread_count > 0 && (
-                      <span className="rounded-full bg-brand-500 px-1.5 py-0.5 text-[10px] text-white">
-                        {r.unread_count}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] mt-0.5">
-                    {r.participants.some((p) => onlineUsers[p.user_id] ?? p.online) && (
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                    )}
-                    <span className="truncate">{r.last_message_preview || "Say hello"}</span>
-                  </div>
-                </button>
-              ))
-            )}
+            </div>
           </div>
         </div>
 
-        <div className={`flex-1 min-w-0 ${mobileShowChat && activeRoom ? "block" : "hidden md:block"}`}>
-          {activeRoom ? (
-            <ChatWorkspace
-              roomId={activeRoom.id}
-              title={activeRoom.title}
-              subtitle="Direct conversation · Tap Ask Harmony anytime if helpful"
-              initialAiEnabled={activeRoom.ai_enabled}
-              terminated={!!activeRoom.is_terminated}
-              participants={activeRoom.participants}
-              onBackMobile={() => setMobileShowChat(false)}
-              onTerminate={async () => {
-                await api.post(`/api/messaging/rooms/${activeRoom.id}/terminate`);
-                await loadRooms();
-              }}
-              placeholder="Write a message..."
-            />
-          ) : (
-            <div className="flex h-full flex-col items-center justify-center p-8 text-center">
-              <MessageCircle className="h-10 w-10 text-sky-400 mb-3" />
-              <h2 className="font-serif text-2xl font-medium">Direct Conversations</h2>
-              <p className="mt-1 max-w-sm text-xs text-[var(--text-secondary)]">
-                Pick a conversation or search for someone to message in real time.
-              </p>
+        {/* Full-Height Split Layout (Conversation History Rail + Full Chat Area!) */}
+        <div className="flex flex-1 min-h-0 overflow-hidden">
+          <div
+            className={`w-full md:w-72 shrink-0 border-r border-[var(--border-subtle)] p-3 flex-col gap-3 min-h-0 ${
+              mobileShowChat && activeRoom ? "hidden md:flex" : "flex"
+            }`}
+          >
+            <div className="relative shrink-0">
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-[var(--text-muted)]" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search people by name or username..."
+                className="w-full rounded-xl glass-subtle py-2 pl-9 pr-3 text-xs outline-none"
+              />
             </div>
-          )}
+
+            {searchResults.length > 0 && (
+              <div className="shrink-0 rounded-2xl glass-modal p-2 space-y-1">
+                {searchResults.map((u) => (
+                  <button
+                    key={u.id}
+                    onClick={() => startDirect(u.id)}
+                    className="flex w-full items-center justify-between rounded-xl p-2 text-left text-xs hover:bg-black/[0.04] dark:hover:bg-white/[0.08] transition"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-semibold text-[var(--text-primary)]">{u.display_name}</div>
+                      <div className="truncate text-[var(--text-secondary)]">@{u.username}</div>
+                    </div>
+                    <UserPlus className="h-4 w-4 shrink-0 text-accent-brand" />
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] px-1 shrink-0">
+              Conversations
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-0.5">
+              {rooms.length === 0 ? (
+                <div className="rounded-2xl glass-subtle p-5 text-center text-xs text-[var(--text-secondary)]">
+                  Search for someone above to start a direct conversation.
+                </div>
+              ) : (
+                rooms.map((r) => (
+                  <button
+                    key={r.id}
+                    onClick={() => {
+                      setActiveRoomId(r.id);
+                      setSearchParams({ room: r.id });
+                      setMobileShowChat(true);
+                    }}
+                    className={`w-full rounded-2xl p-3 text-left transition ${
+                      activeRoomId === r.id
+                        ? "glass-card border-[#e15a56]/40"
+                        : "hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-xs font-semibold text-[var(--text-primary)]">{r.title}</span>
+                      {r.unread_count > 0 && (
+                        <span className="shrink-0 rounded-full bg-[#e15a56] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                          {r.unread_count}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] mt-1">
+                      {r.participants.some((p) => onlineUsers[p.user_id] ?? p.online) && (
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+                      )}
+                      <span className="truncate">{cleanPreview(r.last_message_preview)}</span>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div className={`flex-1 min-w-0 min-h-0 flex-col ${mobileShowChat && activeRoom ? "flex" : "hidden md:flex"}`}>
+            {activeRoom ? (
+              <ChatWorkspace
+                roomId={activeRoom.id}
+                title={activeRoom.title}
+                subtitle="Direct conversation · Tap Ask AI anytime if helpful"
+                initialAiEnabled={activeRoom.ai_enabled}
+                terminated={!!activeRoom.is_terminated}
+                participants={activeRoom.participants}
+                onBackMobile={() => setMobileShowChat(false)}
+                onTerminate={async () => {
+                  await api.post(`/api/messaging/rooms/${activeRoom.id}/terminate`);
+                  await loadRooms();
+                }}
+                placeholder="Write a message..."
+              />
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center p-8 text-center">
+                <MessageCircle className="h-10 w-10 text-sky-400 mb-3" />
+                <h2 className="font-serif text-2xl font-medium">Direct Conversations</h2>
+                <p className="mt-1 max-w-sm text-xs text-[var(--text-secondary)]">
+                  Pick a conversation or search for someone to message in real time.
+                </p>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </AppShell>

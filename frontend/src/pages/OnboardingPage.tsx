@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import { ArrowRight, Check, Lock, Sparkles, Users } from "lucide-react";
+import { KonectLogo } from "../components/common/KonectLogo";
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 
@@ -54,6 +55,7 @@ export const OnboardingPage: React.FC = () => {
       sessionStorage.removeItem("konect_post_intent");
       if (intent === "sanctuary") navigate("/sanctuary");
       else if (intent === "bridge") navigate("/bridge");
+      else if (intent === "personality") navigate("/personality");
       else navigate("/");
     } finally {
       setSaving(false);
@@ -69,9 +71,12 @@ export const OnboardingPage: React.FC = () => {
         className="relative z-10 w-full max-w-lg rounded-3xl glass-panel p-7 sm:p-9 space-y-6"
       >
         <div className="flex items-center justify-between">
-          <span className="inline-flex items-center gap-1.5 rounded-full glass-subtle px-3 py-1 text-xs font-medium text-harmony-400">
-            <Sparkles className="h-3.5 w-3.5" /> Step {step} of 2
-          </span>
+          <div className="flex items-center gap-2">
+            <KonectLogo size="sm" />
+            <span className="inline-flex items-center gap-1.5 rounded-full glass-subtle px-3 py-1 text-xs font-medium text-accent-harmony">
+              <Sparkles className="h-3.5 w-3.5" /> Step {step} of 2
+            </span>
+          </div>
           <div className="flex gap-1.5">
             <span className={`h-1.5 w-8 rounded-full ${step === 1 ? "bg-brand-500" : "bg-harmony-500"}`} />
             <span className={`h-1.5 w-8 rounded-full ${step === 2 ? "bg-brand-500" : "bg-[var(--border-subtle)]"}`} />
@@ -204,6 +209,19 @@ export const OnboardingPage: React.FC = () => {
                   ))}
                 </div>
               )}
+            </div>
+
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)] pt-1">
+              <span>Want Harmony to adapt to your communication preferences?</span>
+              <button
+                type="button"
+                onClick={() => {
+                  sessionStorage.setItem("konect_post_intent", "personality");
+                }}
+                className="font-semibold text-harmony-400 hover:underline"
+              >
+                Optional setup after onboarding
+              </button>
             </div>
 
             <div className="flex gap-2.5">

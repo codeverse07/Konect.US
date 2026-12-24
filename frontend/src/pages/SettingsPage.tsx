@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { Save, Shield, Trash2, User as UserIcon } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Brain, Save, Shield, Trash2, User as UserIcon } from "lucide-react";
 import { AppShell } from "../components/layout/AppShell";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
@@ -135,10 +136,28 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
 
-          <button type="submit" className="inline-flex items-center gap-2 rounded-xl bg-brand-600 px-4 py-2 text-xs font-semibold text-white">
+          <button type="submit" className="harmony-cta-gradient inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold">
             <Save className="h-4 w-4" /> Save Changes
           </button>
         </form>
+
+        {/* AI Personality & Adaptation V2 Link Card */}
+        <div className="rounded-2xl glass-panel p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1 max-w-lg">
+            <div className="flex items-center gap-2 font-semibold text-sm">
+              <Brain className="h-4 w-4 text-harmony-400" /> AI Personality &amp; Adaptation
+            </div>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Take the optional 16-question preference assessment, manage opt-in behavioural learning consent, or override learned patterns.
+            </p>
+          </div>
+          <Link
+            to="/personality"
+            className="harmony-cta-gradient inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold"
+          >
+            Manage Personalization
+          </Link>
+        </div>
 
         {/* Danger Zone */}
         <form onSubmit={handleDelete} className="rounded-2xl border border-rose-500/30 bg-rose-500/5 p-6 space-y-3">

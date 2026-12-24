@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence } from "framer-motion";
 import {
   ArrowLeft,
+  ArrowUp,
   Check,
   CheckCheck,
   Edit3,
@@ -13,8 +14,6 @@ import {
   Play,
   PowerOff,
   Reply,
-  Send,
-  ShieldAlert,
   Smile,
   Sparkles,
   ThumbsDown,
@@ -53,10 +52,263 @@ interface ChatWorkspaceProps {
   onTerminate?: () => Promise<void> | void;
   placeholder?: string;
   hideAiToggle?: boolean;
+  autoOpenVoice?: boolean;
+  onVoiceClosed?: () => void;
 }
 
-const QUICK_REACTIONS = ["🧡", "👍", "🙏", "💡", "🤝"];
-const COMPOSER_EMOJIS = ["😊", "🙏", "🧡", "💡", "🤝", "✨", "💬", "🔥"];
+const QUICK_REACTIONS = ["👍", "🙏", "💡", "🤝"];
+const COMPOSER_EMOJIS = ["😊", "🙏", "🧡", "💡", "🤝", "✨", "💬", "👍"];
+
+interface MessageRowProps {
+  m: Message;
+  isMine: boolean;
+  replyParent?: Message;
+  isEditing: boolean;
+  editDraft: string;
+  whyOpen: boolean;
+  feedbackLabel?: string;
+  isTerminated: boolean;
+  onToggleWhy: (id: string) => void;
+  onFeedback: (ivId: string, helpful: boolean) => void;
+  onReaction: (id: string, emoji: string) => void;
+  onReply: (m: Message) => void;
+  onStartEdit: (m: Message) => void;
+  onEditDraftChange: (v: string) => void;
+  onSaveEdit: (id: string) => void;
+  onCancelEdit: () => void;
+  onDelete: (id: string) => void;
+}
+
+const MessageRow = React.memo<MessageRowProps>(
+  ({
+    m,
+    isMine,
+    replyParent,
+    isEditing,
+    editDraft,
+    whyOpen,
+    feedbackLabel,
+    isTerminated,
+    onToggleWhy,
+    onFeedback,
+    onReaction,
+    onReply,
+    onStartEdit,
+    onEditDraftChange,
+    onSaveEdit,
+    onCancelEdit,
+    onDelete,
+  }) => {
+    const isAI = m.sender_type === "ai";
+    const isSystem = m.sender_type === "system";
+    const meta = m.metadata_json || {};
+
+    if (isSystem) {
+      return (
+        <div className="mx-auto max-w-md rounded-full bg-black/[0.04] dark:bg-white/[0.08] px-4 py-1.5 text-center text-[11px] font-medium text-[var(--text-muted)]">
+          {m.content}
+        </div>
+      );
+    }
+
+    if (isAI) {
+      const ivId = meta.intervention_id;
+      return (
+        <div className="group flex items-start gap-2.5 mr-auto max-w-[92%] sm:max-w-[76%]">
+          {/* Tiny luminous 3D Coral-Pink-Lavender Orb Avatar (matches Screen 3!) */}
+          <div
+            aria-hidden="true"
+            className="harmony-orb-mini mt-1 h-7 w-7 shrink-0 rounded-full"
+          />
+
+          <div className="min-w-0 space-y-1">
+            <div className="rounded-[20px] rounded-tl-[6px] bubble-ai px-4 py-2.5 text-[14px] leading-[1.55] text-[var(--text-primary)]">
+              <p className="whitespace-pre-line">{m.content.replace(/^@harmony\s*/i, "")}</p>
+
+              {meta.common_ground_candidates?.length > 0 && (
+                <div className="mt-2.5 rounded-xl bg-black/[0.04] dark:bg-white/[0.06] px-3 py-2 text-xs space-y-1">
+                  <div className="font-semibold text-accent-brand">Common Ground</div>
+                  <ul className="list-disc pl-4 space-y-0.5 text-[var(--text-secondary)]">
+                    {meta.common_ground_candidates.map((c: string, i: number) => (
+                      <li key={i}>{c}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+
+            {/* Subtle understated chat metadata row (no bulky divider card footer!) */}
+            <div className="flex flex-wrap items-center gap-2 px-1.5 text-[10.5px] text-[var(--text-muted)]">
+              <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-accent-harmony">
+                Harmony AI
+              </span>
+              <span>·</span>
+              <span>{formatChatTime(m.created_at)}</span>
+              <span>·</span>
+              <button
+                type="button"
+                onClick={() => onToggleWhy(m.id)}
+                className="hover:text-[var(--text-primary)] underline-offset-2 hover:underline transition"
+              >
+                {whyOpen ? "Hide note" : "Why?"}
+              </button>
+
+              {ivId && (
+                <div className="flex items-center gap-1 ml-1 opacity-75 group-hover:opacity-100 transition">
+                  {feedbackLabel ? (
+                    <span className="text-accent-brand font-semibold">{feedbackLabel}</span>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onFeedback(ivId, true)}
+                        className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 hover:bg-emerald-500/15 hover:text-emerald-400 transition"
+                        title="Helpful"
+                      >
+                        <ThumbsUp className="h-2.5 w-2.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onFeedback(ivId, false)}
+                        className="inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 hover:bg-amber-500/15 hover:text-amber-400 transition"
+                        title="Off-base"
+                      >
+                        <ThumbsDown className="h-2.5 w-2.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {whyOpen && (
+              <div className="rounded-xl glass-subtle px-3 py-2 text-[11px] text-[var(--text-secondary)] space-y-1 max-w-md">
+                <div>
+                  {meta.possible_emotion
+                    ? `Noticed signs of ${meta.possible_emotion} (or possibly ${meta.alternative_interpretation || "neutral sharing"}).`
+                    : "Stepped in to keep the conversation clear and balanced."}
+                </div>
+                {meta.personality_note && meta.personality_mode && meta.personality_mode !== "disabled" && (
+                  <div className="text-[10.5px] font-medium text-accent-harmony">{meta.personality_note}</div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    const reactionCounts = m.reactions.reduce<Record<string, number>>((acc, r) => {
+      acc[r.emoji] = (acc[r.emoji] || 0) + 1;
+      return acc;
+    }, {});
+
+    return (
+      <div className={`flex flex-col ${isMine ? "items-end" : "items-start"}`}>
+        <div className={`flex max-w-[88%] sm:max-w-[70%] gap-2 ${isMine ? "flex-row-reverse" : "flex-row"}`}>
+          {!isMine && (
+            <div
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white mt-5 ring-2 ring-sky-400/50"
+              style={{ backgroundColor: "#2563eb" }}
+            >
+              {m.sender_name.slice(0, 2).toUpperCase()}
+            </div>
+          )}
+
+          <div className="group space-y-1 min-w-0">
+            {!isMine && (
+              <div className="text-[11px] font-semibold text-sky-600 dark:text-sky-300 px-1">{m.sender_name}</div>
+            )}
+
+            {replyParent && (
+              <div className="rounded-lg border-l-2 border-[#e15a56] bg-black/[0.03] dark:bg-white/[0.06] px-2.5 py-1 text-[11px] text-[var(--text-muted)] truncate">
+                Replying to {replyParent.sender_name}: {replyParent.content}
+              </div>
+            )}
+
+            <div
+              className={`rounded-[18px] px-4 py-2.5 text-[14px] leading-[1.55] ${
+                isMine ? "bubble-outgoing rounded-br-[6px]" : "bubble-incoming rounded-bl-[6px]"
+              } ${m.is_deleted ? "italic opacity-65" : ""}`}
+            >
+              {isEditing ? (
+                <div className="flex items-center gap-2">
+                  <input
+                    value={editDraft}
+                    onChange={(e) => onEditDraftChange(e.target.value)}
+                    className="rounded-lg bg-white/15 px-2.5 py-1 text-sm text-white outline-none"
+                    autoFocus
+                  />
+                  <button type="button" onClick={() => onSaveEdit(m.id)} className="text-xs underline">
+                    Save
+                  </button>
+                  <button type="button" onClick={onCancelEdit} className="text-xs opacity-75">
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <p className="whitespace-pre-line break-words">{m.content}</p>
+              )}
+            </div>
+
+            <div className={`flex flex-wrap items-center gap-1.5 px-1 text-[10px] text-[var(--text-muted)] ${isMine ? "justify-end" : ""}`}>
+              <span>
+                {formatChatTime(m.created_at)}
+                {m.is_edited ? " · edited" : ""}
+              </span>
+
+              {isMine && (
+                <span>
+                  {m.delivery_status === "read" ? (
+                    <CheckCheck className="inline h-3.5 w-3.5 text-emerald-500" />
+                  ) : (
+                    <Check className="inline h-3.5 w-3.5" />
+                  )}
+                </span>
+              )}
+
+              {Object.entries(reactionCounts).map(([emoji, count]) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => onReaction(m.id, emoji)}
+                  className="rounded-full bg-white/80 dark:bg-white/10 border border-[var(--border-subtle)] px-2 py-0.5 text-[10.5px]"
+                >
+                  {emoji} {count}
+                </button>
+              ))}
+
+              {!m.is_deleted && !isTerminated && (
+                <div className="hidden sm:group-hover:flex items-center gap-1 rounded-full bg-white/90 dark:bg-[#1e1b24] border border-[var(--border-subtle)] px-2 py-0.5 text-[10.5px] shadow-sm">
+                  {QUICK_REACTIONS.map((em) => (
+                    <button key={em} type="button" onClick={() => onReaction(m.id, em)} className="hover:scale-110 transition">
+                      {em}
+                    </button>
+                  ))}
+                  <button type="button" onClick={() => onReply(m)} className="p-0.5 hover:text-accent-brand" title="Reply">
+                    <Reply className="h-3 w-3" />
+                  </button>
+                  {isMine && (
+                    <>
+                      <button type="button" onClick={() => onStartEdit(m)} className="p-0.5 hover:text-accent-brand" title="Edit">
+                        <Edit3 className="h-3 w-3" />
+                      </button>
+                      <button type="button" onClick={() => onDelete(m.id)} className="p-0.5 hover:text-accent-rose" title="Delete">
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+);
+
+MessageRow.displayName = "MessageRow";
 
 export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   roomId,
@@ -69,13 +321,34 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onBackMobile,
   onInviteClick,
   onTerminate,
-  placeholder = "Message",
+  placeholder = "Message...",
   hideAiToggle = false,
+  autoOpenVoice = false,
+  onVoiceClosed,
 }) => {
   const { user } = useAuth();
   const { showToast } = useToast();
   const { sendEvent, subscribe, onlineUsers } = useWS();
-  const voice = useVoiceHarmony();
+  const {
+    supported: voiceSupported,
+    listening: voiceListening,
+    speaking: voiceSpeaking,
+    autoSpeak: voiceAutoSpeak,
+    setAutoSpeak: setVoiceAutoSpeak,
+    transcript: voiceTranscript,
+    voiceError,
+    fatalError: voiceFatalError,
+    lang: voiceLang,
+    setLang: setVoiceLang,
+    clearVoiceError,
+    resetTranscript,
+    primeAudio,
+    startListening,
+    stopListening,
+    speakText,
+    stopSpeaking,
+    stopAll: stopAllVoice,
+  } = useVoiceHarmony();
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
@@ -89,6 +362,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [confirmEndOpen, setConfirmEndOpen] = useState(false);
   const [ending, setEnding] = useState(false);
   const [voiceOverlayOpen, setVoiceOverlayOpen] = useState(false);
+  const [voicePaused, setVoicePaused] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [replyTo, setReplyTo] = useState<Message | null>(null);
@@ -100,23 +374,51 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const isInitialLoadRef = useRef(true);
   const typingTimeoutRef = useRef<number | undefined>(undefined);
   const loadSeqRef = useRef(0);
   const lastTypingSentRef = useRef(0);
   const aiFallbackTimersRef = useRef<number[]>([]);
   const aiResolvedRef = useRef(true);
   const voiceOverlayOpenRef = useRef(voiceOverlayOpen);
-  const autoSpeakRef = useRef(voice.autoSpeak);
+  const autoSpeakRef = useRef(voiceAutoSpeak);
+  const pausedByUserRef = useRef(false);
+  const fatalVoiceErrorRef = useRef(false);
+  const lastSpokenAiMsgIdRef = useRef<string>("");
   const pendingOptimisticIdsRef = useRef<Set<string>>(new Set());
+  const initialDraftSentForRef = useRef<string>("");
+  const autoVoiceHandledRef = useRef<string>("");
+  const startVoiceTurnRef = useRef<() => void>(() => {});
+  const autoResumeVoiceRef = useRef<number | undefined>(undefined);
+
+  const scheduleVoiceResume = useCallback(() => {
+    window.clearTimeout(autoResumeVoiceRef.current);
+    autoResumeVoiceRef.current = window.setTimeout(() => {
+      if (
+        voiceOverlayOpenRef.current &&
+        !pausedByUserRef.current &&
+        !fatalVoiceErrorRef.current &&
+        !isTerminated &&
+        !frozen
+      ) {
+        startVoiceTurnRef.current();
+      }
+    }, 350);
+  }, [frozen, isTerminated]);
 
   useEffect(() => {
     voiceOverlayOpenRef.current = voiceOverlayOpen;
   }, [voiceOverlayOpen]);
 
   useEffect(() => {
-    autoSpeakRef.current = voice.autoSpeak;
-  }, [voice.autoSpeak]);
+    autoSpeakRef.current = voiceAutoSpeak;
+  }, [voiceAutoSpeak]);
+
+  useEffect(() => {
+    fatalVoiceErrorRef.current = voiceFatalError;
+  }, [voiceFatalError]);
 
   useEffect(() => {
     setAiEnabled(initialAiEnabled);
@@ -127,7 +429,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setIsTerminated(terminated);
   }, [terminated, roomId]);
 
-  const loadMessages = async (silent = false) => {
+  const clearAiFallbackTimers = useCallback(() => {
+    aiFallbackTimersRef.current.forEach((t) => window.clearTimeout(t));
+    aiFallbackTimersRef.current = [];
+  }, []);
+
+  const loadMessages = useCallback(async (silent = false) => {
     const seq = ++loadSeqRef.current;
     if (!silent) {
       setLoading(true);
@@ -137,22 +444,39 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       const data = await api.get<Message[]>(`/api/messaging/rooms/${roomId}/messages`);
       if (seq !== loadSeqRef.current) return;
       setMessages(data);
-      await api.post(`/api/messaging/rooms/${roomId}/read`).catch(() => {});
+      if (silent && !aiResolvedRef.current && voiceOverlayOpenRef.current) {
+        const latestAi = [...data].reverse().find((m) => m.sender_type === "ai");
+        if (latestAi && latestAi.id !== lastSpokenAiMsgIdRef.current) {
+          aiResolvedRef.current = true;
+          clearAiFallbackTimers();
+          setAiThinking(false);
+          lastSpokenAiMsgIdRef.current = latestAi.id;
+          if (autoSpeakRef.current) {
+            speakText(latestAi.content, scheduleVoiceResume);
+          } else {
+            scheduleVoiceResume();
+          }
+        }
+      }
+      api.post(`/api/messaging/rooms/${roomId}/read`).catch(() => {});
     } catch (e: any) {
       if (seq !== loadSeqRef.current) return;
       if (!silent) setErrorMsg(e.message || "Could not load conversation.");
     } finally {
       if (seq === loadSeqRef.current && !silent) setLoading(false);
     }
-  };
+  }, [clearAiFallbackTimers, roomId, scheduleVoiceResume, speakText]);
 
-  const clearAiFallbackTimers = () => {
-    aiFallbackTimersRef.current.forEach((t) => window.clearTimeout(t));
-    aiFallbackTimersRef.current = [];
-  };
+  // O(1) reply parent lookup map (eliminates O(N^2) messages.find inside render!)
+  const messagesById = useMemo(() => {
+    const map = new Map<string, Message>();
+    for (const m of messages) map.set(m.id, m);
+    return map;
+  }, [messages]);
 
   useEffect(() => {
     if (!roomId) return;
+    isInitialLoadRef.current = true;
     setMessages([]);
     setReplyTo(null);
     setEditingId(null);
@@ -161,6 +485,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     aiResolvedRef.current = true;
     clearAiFallbackTimers();
     pendingOptimisticIdsRef.current.clear();
+    lastSpokenAiMsgIdRef.current = "";
+    pausedByUserRef.current = false;
+    setVoicePaused(false);
+    stopAllVoice();
 
     loadMessages(false);
     sendEvent({ type: "join_room", room_id: roomId });
@@ -184,14 +512,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         aiResolvedRef.current = true;
         clearAiFallbackTimers();
         setAiThinking(false);
-        setErrorMsg(ev.detail || "Harmony could not respond right now.");
+        const detail = ev.detail || "Harmony could not respond right now.";
+        setErrorMsg(detail);
+        if (voiceOverlayOpenRef.current && autoSpeakRef.current) {
+          speakText(detail, scheduleVoiceResume);
+        }
         return;
       }
       if (ev.type === "message" && ev.message) {
         const incoming: Message = ev.message;
         setMessages((prev) => {
           if (prev.some((m) => m.id === incoming.id)) return prev;
-          // Reconcile matching optimistic message from this client to avoid flicker or duplicates
           if (incoming.sender_user_id === user?.id && pendingOptimisticIdsRef.current.size > 0) {
             const optIdx = prev.findIndex(
               (m) => pendingOptimisticIdsRef.current.has(m.id) && m.content === incoming.content
@@ -213,8 +544,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           clearAiFallbackTimers();
           setAiThinking(false);
           setAiStateLabel("active");
-          if (voiceOverlayOpenRef.current && autoSpeakRef.current) {
-            voice.speakText(incoming.content);
+          if (voiceOverlayOpenRef.current && lastSpokenAiMsgIdRef.current !== incoming.id) {
+            lastSpokenAiMsgIdRef.current = incoming.id;
+            if (autoSpeakRef.current) {
+              speakText(incoming.content, scheduleVoiceResume);
+            } else {
+              scheduleVoiceResume();
+            }
           }
         }
       } else if (ev.type === "message_updated" && ev.message) {
@@ -241,6 +577,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         setAiThinking(false);
         if (ev.decision_type === "SILENCE" || ev.decision_type === "WAIT") {
           setAiStateLabel("silent");
+          if (voiceOverlayOpenRef.current) {
+            scheduleVoiceResume();
+          }
         }
       } else if (ev.type === "session_terminated") {
         aiResolvedRef.current = true;
@@ -259,155 +598,236 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       unsub();
       clearAiFallbackTimers();
       window.clearTimeout(typingTimeoutRef.current);
+      window.clearTimeout(autoResumeVoiceRef.current);
     };
   }, [roomId]);
 
+  // Smart scroll: instant on initial room load, smooth only when near bottom on new messages
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    const el = scrollRef.current;
+    if (!el || messages.length === 0) return;
+    if (isInitialLoadRef.current) {
+      el.scrollTop = el.scrollHeight;
+      isInitialLoadRef.current = false;
+      return;
+    }
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom < 220 || aiThinking) {
+      bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    }
   }, [messages.length, typingUser, aiThinking]);
 
   const inputLocked = frozen || isTerminated;
 
-  const sendMessageText = async (rawText: string, speakReplyIfVoice = false) => {
-    const text = rawText.trim();
-    if (!text || inputLocked) return;
+  const sendMessageText = useCallback(
+    async (rawText: string, speakReplyIfVoice = false) => {
+      const text = rawText.trim();
+      if (!text || inputLocked) return;
 
-    const replyId = replyTo?.id || null;
-    const tempId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const optimisticMsg: Message = {
-      id: tempId,
-      conversation_id: "",
-      room_id: roomId,
-      sender_user_id: user?.id || null,
-      sender_name: user?.profile?.display_name || user?.username || "You",
-      sender_avatar_color: user?.profile?.avatar_color || "#ea580c",
-      sender_type: "user",
-      content: text,
-      reply_to_id: replyId,
-      delivery_status: "sending",
-      metadata_json: {},
-      is_edited: false,
-      is_deleted: false,
-      reactions: [],
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
-
-    pendingOptimisticIdsRef.current.add(tempId);
-    setMessages((prev) => [...prev, optimisticMsg]);
-    setReplyTo(null);
-    setErrorMsg(null);
-    setSending(true);
-    if (aiEnabled) setAiThinking(true);
-    sendEvent({ type: "typing", room_id: roomId, is_typing: false });
-
-    try {
-      const res = await api.post<any>(`/api/messaging/rooms/${roomId}/messages`, {
+      const replyId = replyTo?.id || null;
+      const tempId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const optimisticMsg: Message = {
+        id: tempId,
+        conversation_id: "",
+        room_id: roomId,
+        sender_user_id: user?.id || null,
+        sender_name: user?.profile?.display_name || user?.username || "You",
+        sender_avatar_color: user?.profile?.avatar_color || "#e15a56",
+        sender_type: "user",
         content: text,
         reply_to_id: replyId,
-        async_ai: true,
+        delivery_status: "sending",
+        metadata_json: {},
+        is_edited: false,
+        is_deleted: false,
+        reactions: [],
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+
+      pendingOptimisticIdsRef.current.add(tempId);
+      setMessages((prev) => [...prev, optimisticMsg]);
+      setReplyTo(null);
+      setErrorMsg(null);
+      setSending(true);
+      if (aiEnabled) setAiThinking(true);
+      sendEvent({ type: "typing", room_id: roomId, is_typing: false });
+
+      // Ensure sender sees their own newly sent message immediately
+      requestAnimationFrame(() => {
+        if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
       });
-      playNotificationSound("sent");
-      if (res.user_message) {
-        pendingOptimisticIdsRef.current.delete(tempId);
-        setMessages((prev) => {
-          const alreadyHasReal = prev.some((m) => m.id === res.user_message.id);
-          if (alreadyHasReal) {
-            return prev.filter((m) => m.id !== tempId);
-          }
-          const idx = prev.findIndex((m) => m.id === tempId);
-          if (idx !== -1) {
-            const next = [...prev];
-            next[idx] = res.user_message;
-            return next;
-          }
-          return [...prev, res.user_message];
+
+      try {
+        const res = await api.post<any>(`/api/messaging/rooms/${roomId}/messages`, {
+          content: text,
+          reply_to_id: replyId,
+          async_ai: true,
         });
-      }
-      if (res.ai_message) {
-        aiResolvedRef.current = true;
-        clearAiFallbackTimers();
-        setAiThinking(false);
-        setMessages((prev) =>
-          prev.some((m) => m.id === res.ai_message.id) ? prev : [...prev, res.ai_message]
-        );
-        setAiStateLabel("active");
-        if ((speakReplyIfVoice || voiceOverlayOpenRef.current) && autoSpeakRef.current) {
-          voice.speakText(res.ai_message.content);
+        playNotificationSound("sent");
+        if (res.user_message) {
+          pendingOptimisticIdsRef.current.delete(tempId);
+          setMessages((prev) => {
+            const alreadyHasReal = prev.some((m) => m.id === res.user_message.id);
+            if (alreadyHasReal) return prev.filter((m) => m.id !== tempId);
+            const idx = prev.findIndex((m) => m.id === tempId);
+            if (idx !== -1) {
+              const next = [...prev];
+              next[idx] = res.user_message;
+              return next;
+            }
+            return [...prev, res.user_message];
+          });
         }
-      } else if (res.ai_pending) {
-        // Fallback sync in case a WebSocket frame is delayed or dropped behind proxies
-        aiResolvedRef.current = false;
-        clearAiFallbackTimers();
-        const t1 = window.setTimeout(() => {
-          if (!aiResolvedRef.current) loadMessages(true);
-        }, 4500);
-        const t2 = window.setTimeout(() => {
-          if (!aiResolvedRef.current) {
-            loadMessages(true);
-            setAiThinking(false);
+        if (res.ai_message) {
+          aiResolvedRef.current = true;
+          clearAiFallbackTimers();
+          setAiThinking(false);
+          setMessages((prev) =>
+            prev.some((m) => m.id === res.ai_message.id) ? prev : [...prev, res.ai_message]
+          );
+          setAiStateLabel("active");
+          if (
+            (speakReplyIfVoice || voiceOverlayOpenRef.current) &&
+            lastSpokenAiMsgIdRef.current !== res.ai_message.id
+          ) {
+            lastSpokenAiMsgIdRef.current = res.ai_message.id;
+            if (autoSpeakRef.current) {
+              speakText(res.ai_message.content, scheduleVoiceResume);
+            } else if (voiceOverlayOpenRef.current) {
+              scheduleVoiceResume();
+            }
           }
-        }, 9500);
-        aiFallbackTimersRef.current.push(t1, t2);
-      } else if (aiEnabled) {
+        } else if (res.ai_pending) {
+          aiResolvedRef.current = false;
+          clearAiFallbackTimers();
+          const t1 = window.setTimeout(() => {
+            if (!aiResolvedRef.current) loadMessages(true);
+          }, 4500);
+          const t2 = window.setTimeout(() => {
+            if (!aiResolvedRef.current) {
+              loadMessages(true);
+              setAiThinking(false);
+            }
+          }, 9500);
+          aiFallbackTimersRef.current.push(t1, t2);
+        } else if (aiEnabled) {
+          setAiThinking(false);
+          if (speakReplyIfVoice && voiceOverlayOpenRef.current) {
+            scheduleVoiceResume();
+          }
+        } else if (speakReplyIfVoice && voiceOverlayOpenRef.current) {
+          showToast("Harmony is paused in this room — resume Harmony to talk by voice.", "info");
+          scheduleVoiceResume();
+        }
+      } catch (err: any) {
+        pendingOptimisticIdsRef.current.delete(tempId);
+        setMessages((prev) => prev.filter((m) => m.id !== tempId));
         setAiThinking(false);
+        setErrorMsg(err.message || "Failed to send message.");
+        setInput(text);
+      } finally {
+        setSending(false);
       }
-    } catch (err: any) {
-      pendingOptimisticIdsRef.current.delete(tempId);
-      setMessages((prev) => prev.filter((m) => m.id !== tempId));
-      setAiThinking(false);
-      setErrorMsg(err.message || "Failed to send message.");
-      setInput(text);
-    } finally {
-      setSending(false);
+    },
+    [aiEnabled, clearAiFallbackTimers, inputLocked, loadMessages, replyTo?.id, roomId, scheduleVoiceResume, sendEvent, showToast, speakText, user]
+  );
+
+  // Auto-dispatch initial message if launched from the Desktop Hero composer
+  useEffect(() => {
+    if (!roomId || loading || initialDraftSentForRef.current === roomId) return;
+    const raw = sessionStorage.getItem("konect_sanctuary_initial_msg");
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.roomId === roomId && parsed?.content) {
+        sessionStorage.removeItem("konect_sanctuary_initial_msg");
+        initialDraftSentForRef.current = roomId;
+        sendMessageText(parsed.content);
+      }
+    } catch {
+      sessionStorage.removeItem("konect_sanctuary_initial_msg");
     }
-  };
+  }, [loading, roomId, sendMessageText]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const t = input;
+    if (!t.trim()) return;
     setInput("");
     await sendMessageText(t);
   };
 
-  const handleInlineVoiceMic = () => {
-    if (inputLocked) return;
-    if (voice.listening) {
-      voice.stopListening();
-      return;
-    }
-    const ok = voice.startListening((spoken) => {
-      setInput((prev) => (prev ? `${prev} ${spoken}` : spoken));
-    });
-    if (!ok) {
-      showToast("Voice input not supported in this browser (try Chrome/Edge)", "info");
-    }
-  };
-
-  const handleVoiceOverlayToggleListen = () => {
-    if (voice.listening) {
-      voice.stopListening();
-      return;
-    }
-    const ok = voice.startListening((spoken) => {
+  const startVoiceTurn = useCallback(() => {
+    if (inputLocked || sending) return;
+    pausedByUserRef.current = false;
+    setVoicePaused(false);
+    clearVoiceError();
+    const ok = startListening((spoken) => {
+      if (!spoken.trim()) return;
       const payload = hideAiToggle ? spoken : `@harmony ${spoken}`;
+      resetTranscript();
       sendMessageText(payload, true);
     });
     if (!ok) {
-      showToast("Speech recognition unavailable in this browser", "info");
+      fatalVoiceErrorRef.current = true;
     }
+  }, [clearVoiceError, hideAiToggle, inputLocked, resetTranscript, sendMessageText, sending, startListening]);
+
+  useEffect(() => {
+    startVoiceTurnRef.current = startVoiceTurn;
+  }, [startVoiceTurn]);
+
+  const openVoiceAndListen = useCallback(() => {
+    if (inputLocked) return;
+    primeAudio();
+    pausedByUserRef.current = false;
+    fatalVoiceErrorRef.current = false;
+    setVoicePaused(false);
+    setVoiceOverlayOpen(true);
+    voiceOverlayOpenRef.current = true;
+    startVoiceTurn();
+  }, [inputLocked, primeAudio, startVoiceTurn]);
+
+  // Auto-open full-screen real Voice Conversation mode when launched from Voice button
+  useEffect(() => {
+    if (!autoOpenVoice || !roomId || loading || autoVoiceHandledRef.current === roomId) return;
+    autoVoiceHandledRef.current = roomId;
+    pausedByUserRef.current = false;
+    fatalVoiceErrorRef.current = false;
+    setVoicePaused(false);
+    setVoiceOverlayOpen(true);
+    voiceOverlayOpenRef.current = true;
+    const t = window.setTimeout(() => {
+      if (voiceSupported) startVoiceTurnRef.current();
+    }, 250);
+    return () => window.clearTimeout(t);
+  }, [autoOpenVoice, loading, roomId, voiceSupported]);
+
+  const handleVoiceOverlayToggleListen = () => {
+    if (voiceListening) {
+      // Stop recognition cleanly (onend emits final spoken text!)
+      stopListening(false);
+      return;
+    }
+    window.clearTimeout(autoResumeVoiceRef.current);
+    primeAudio();
+    startVoiceTurn();
   };
 
-  const askHarmonyNow = async () => {
-    if (sending || inputLocked) return;
-    if (!aiEnabled) {
-      await toggleAiParticipation();
+  const handleVoiceOverlayTogglePause = () => {
+    window.clearTimeout(autoResumeVoiceRef.current);
+    if (voiceSpeaking || voiceListening) {
+      pausedByUserRef.current = true;
+      setVoicePaused(true);
+      stopSpeaking();
+      stopListening(true);
+    } else {
+      pausedByUserRef.current = false;
+      setVoicePaused(false);
+      primeAudio();
+      startVoiceTurn();
     }
-    const prompt = input.trim()
-      ? `@harmony ${input.trim()}`
-      : "@harmony Please help reflect what we've shared so far and suggest a constructive next step.";
-    setInput("");
-    await sendMessageText(prompt);
   };
 
   const toggleAiParticipation = async () => {
@@ -423,14 +843,21 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     }
   };
 
+  const askHarmonyNow = async () => {
+    if (sending || inputLocked) return;
+    if (!aiEnabled) await toggleAiParticipation();
+    const prompt = input.trim()
+      ? `@harmony ${input.trim()}`
+      : "@harmony Please reflect on what we've shared and suggest a constructive next step.";
+    setInput("");
+    await sendMessageText(prompt);
+  };
+
   const confirmTerminate = async () => {
     setEnding(true);
     try {
-      if (onTerminate) {
-        await onTerminate();
-      } else {
-        await api.post(`/api/messaging/rooms/${roomId}/terminate`);
-      }
+      if (onTerminate) await onTerminate();
+      else await api.post(`/api/messaging/rooms/${roomId}/terminate`);
       setIsTerminated(true);
       setConfirmEndOpen(false);
       showToast("Conversation closed cleanly");
@@ -441,24 +868,37 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     }
   };
 
-  const handleReaction = async (messageId: string, emoji: string) => {
+  const handleToggleWhy = useCallback((id: string) => {
+    setWhyOpen((p) => ({ ...p, [id]: !p[id] }));
+  }, []);
+
+  const handleReaction = useCallback(async (messageId: string, emoji: string) => {
     const updated = await api.post<Message>(`/api/messaging/messages/${messageId}/reactions`, { emoji });
     setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-  };
+  }, []);
 
-  const handleSaveEdit = async (messageId: string) => {
+  const handleReply = useCallback((m: Message) => setReplyTo(m), []);
+
+  const handleStartEdit = useCallback((m: Message) => {
+    setEditingId(m.id);
+    setEditDraft(m.content);
+  }, []);
+
+  const handleCancelEdit = useCallback(() => setEditingId(null), []);
+
+  const handleSaveEdit = useCallback(async (messageId: string) => {
     if (!editDraft.trim()) return;
     const updated = await api.patch<Message>(`/api/messaging/messages/${messageId}`, { content: editDraft.trim() });
     setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
     setEditingId(null);
-  };
+  }, [editDraft]);
 
-  const handleDelete = async (messageId: string) => {
+  const handleDelete = useCallback(async (messageId: string) => {
     const updated = await api.delete<Message>(`/api/messaging/messages/${messageId}`);
     setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-  };
+  }, []);
 
-  const submitFeedback = async (interventionId: string, helpful: boolean) => {
+  const submitFeedback = useCallback(async (interventionId: string, helpful: boolean) => {
     await api.post("/api/harmony/feedback", {
       intervention_id: interventionId,
       helpful,
@@ -466,48 +906,68 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     });
     setFeedbackSent((prev) => ({
       ...prev,
-      [interventionId]: helpful ? "Marked helpful" : "Feedback saved",
+      [interventionId]: helpful ? "Helpful" : "Feedback saved",
     }));
-  };
+  }, []);
 
-  const lastAiReply = [...messages].reverse().find((m) => m.sender_type === "ai")?.content || "";
+  const lastAiReply = useMemo(
+    () => [...messages].reverse().find((m) => m.sender_type === "ai")?.content || "",
+    [messages]
+  );
   const peerBadge = participants.find((p) => p.user_id !== user?.id) || participants[0];
   const anyPeerOnline = participants.some(
     (p) => p.user_id !== user?.id && (onlineUsers[p.user_id] ?? p.online)
   );
 
   return (
-    <div className="flex h-full flex-col chat-canvas md:rounded-[30px] overflow-hidden">
-      {/* Vision-Style Frosted Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 sm:px-5 py-3 backdrop-blur-xl">
-        <div className="flex items-center gap-3 min-w-0">
-          {onBackMobile && (
-            <button
-              onClick={onBackMobile}
-              className="rounded-full glass-pill p-1.5 text-[var(--text-primary)] md:hidden"
-              title="Back"
-            >
-              <ArrowLeft className="h-4 w-4" />
-            </button>
-          )}
+    <div className="flex h-full min-h-0 flex-col overflow-hidden mobile-chat-aura md:bg-none md:bg-transparent">
+      {/* Mobile Screen 3 Floating Header ("✕ Close chat" centered pill + quick controls) */}
+      <div className="shrink-0 relative flex md:hidden items-center justify-between px-4 pt-3.5 pb-2.5">
+        {onBackMobile ? (
+          <button
+            type="button"
+            onClick={onBackMobile}
+            className="flex h-9 w-9 items-center justify-center rounded-full glass-pill backdrop-blur-md text-[var(--text-primary)]"
+            title="Back"
+          >
+            <ArrowLeft className="h-4 w-4" />
+          </button>
+        ) : (
+          <div className="w-9" />
+        )}
 
-          <div className="relative shrink-0">
-            <div
-              className="flex h-10 w-10 items-center justify-center rounded-full text-xs font-bold text-white shadow-md"
-              style={{ backgroundColor: peerBadge?.avatar_color || "#ea580c" }}
-            >
-              {(peerBadge?.display_name || title).slice(0, 2).toUpperCase()}
-            </div>
-            {anyPeerOnline && (
-              <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-[var(--bg-canvas)]" />
-            )}
-          </div>
+        <button
+          type="button"
+          onClick={onBackMobile || (() => window.history.back())}
+          className="inline-flex items-center gap-1.5 rounded-full glass-pill backdrop-blur-md px-4 py-1.5 text-[12.5px] font-medium text-[var(--text-primary)]"
+        >
+          <X className="h-3.5 w-3.5" /> Close chat
+        </button>
 
+        {!isTerminated ? (
+          <button
+            type="button"
+            onClick={openVoiceAndListen}
+            className="flex h-9 w-9 items-center justify-center rounded-full glass-pill backdrop-blur-md text-[var(--text-primary)]"
+            title="Voice mode"
+          >
+            <Mic className="h-4 w-4 text-accent-brand" />
+          </button>
+        ) : (
+          <div className="w-9" />
+        )}
+      </div>
+
+      {/* Desktop Frosted Glass Header */}
+      <div className="hidden md:flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] glass-panel rounded-none border-x-0 border-t-0 px-5 py-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
           <div className="min-w-0">
-            <h2 className="truncate text-sm sm:text-base font-bold text-[var(--text-primary)]">{title}</h2>
-            <p className="truncate text-[11px] font-medium text-[var(--text-secondary)]">
+            <h2 className="truncate text-[14px] font-semibold text-[var(--text-primary)] leading-tight">
+              {title}
+            </h2>
+            <p className="truncate text-[11px] text-[var(--text-secondary)]">
               {isTerminated
-                ? "Conversation ended"
+                ? "Read-only"
                 : anyPeerOnline
                 ? "Active now"
                 : subtitle || "Connected"}
@@ -515,319 +975,117 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* AI Voice Connection Button (like the Call/Voice button in reference!) */}
+        <div className="flex items-center gap-1.5 shrink-0">
           {!isTerminated && (
             <button
-              onClick={() => setVoiceOverlayOpen(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-full glass-pill text-accent-brand hover:scale-105 transition"
-              title="Connect AI Harmony Voice"
+              type="button"
+              onClick={openVoiceAndListen}
+              className="flex h-8 w-8 items-center justify-center rounded-full glass-pill text-[var(--text-primary)]"
+              title="Voice mode"
             >
-              <PhoneCall className="h-4 w-4" />
+              <PhoneCall className="h-3.5 w-3.5" />
             </button>
           )}
 
           {!hideAiToggle && !isTerminated && (
             <button
+              type="button"
               onClick={toggleAiParticipation}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold border transition ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold border transition ${
                 !aiEnabled
-                  ? "glass-pill text-[var(--text-secondary)]"
-                  : "border-orange-500/40 bg-orange-500/15 text-accent-brand"
+                  ? "border-[var(--border-subtle)] glass-pill text-[var(--text-muted)]"
+                  : "border-[#db4c8a]/30 bg-[#db4c8a]/12 text-accent-brand"
               }`}
               title={aiEnabled ? "Pause AI" : "Resume AI"}
             >
               <span
-                className={`h-2 w-2 rounded-full ${
-                  !aiEnabled ? "bg-slate-400" : aiStateLabel === "silent" ? "bg-amber-400" : "bg-orange-500 animate-pulse"
+                className={`h-1.5 w-1.5 rounded-full ${
+                  !aiEnabled ? "bg-slate-400" : aiStateLabel === "silent" ? "bg-amber-400" : "bg-[#f25f64]"
                 }`}
               />
-              <span className="hidden sm:inline">
-                {!aiEnabled ? "AI Paused" : aiStateLabel === "silent" ? "AI Silent" : "Harmony"}
-              </span>
+              <span>{!aiEnabled ? "Paused" : aiStateLabel === "silent" ? "Silent" : "Harmony"}</span>
               {aiEnabled ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
             </button>
           )}
 
           {onInviteClick && !isTerminated && (
             <button
+              type="button"
               onClick={onInviteClick}
-              className="flex h-9 items-center gap-1.5 rounded-full glass-pill px-3 text-xs font-semibold text-[var(--text-primary)] hover:border-brand-400 transition"
-              title="Share Invite Link"
+              className="flex h-8 items-center gap-1.5 rounded-full glass-pill px-3 text-[11.5px] font-semibold text-[var(--text-primary)]"
             >
-              <UserPlus className="h-3.5 w-3.5 text-accent-brand" />
-              <span className="hidden sm:inline">Invite</span>
+              <UserPlus className="h-3.5 w-3.5" />
+              <span>Invite</span>
             </button>
           )}
 
           {!isTerminated && (
             <button
+              type="button"
               onClick={() => setConfirmEndOpen(true)}
-              className="flex h-9 items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3 text-xs font-semibold text-accent-rose hover:bg-rose-500/25 transition"
-              title="Terminate conversation completely"
+              className="flex h-8 items-center gap-1 rounded-full bg-rose-500/12 border border-rose-500/25 px-2.5 text-[11.5px] font-semibold text-accent-rose hover:bg-rose-500/20 transition"
+              title="End conversation"
             >
               <PowerOff className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">End Chat</span>
+              <span>End</span>
             </button>
           )}
 
           {isTerminated && (
-            <span className="inline-flex items-center gap-1 rounded-full glass-pill px-3 py-1 text-[11px] font-bold text-[var(--text-secondary)]">
+            <span className="inline-flex items-center gap-1 rounded-full glass-pill px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
               <Lock className="h-3 w-3" /> Ended
             </span>
           )}
         </div>
       </div>
 
-      {/* Messages Stream */}
-      <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 space-y-4">
-        <div className="flex justify-center">
-          <span className="rounded-full glass-pill px-3.5 py-1 text-[11px] font-medium text-[var(--text-secondary)]">
-            Today
-          </span>
-        </div>
-
+      {/* Fast Scrolling Messages Stream (zero per-bubble blur!) */}
+      <div
+        ref={scrollRef}
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain pl-3.5 pr-4 sm:px-6 py-4 space-y-3.5"
+      >
         {loading ? (
-          <div className="py-12 text-center text-xs text-[var(--text-secondary)]">Loading conversation...</div>
+          <div className="py-12 text-center text-xs text-[var(--text-muted)]">Loading conversation...</div>
         ) : messages.length === 0 ? (
-          <div className="mx-auto my-8 max-w-sm rounded-3xl glass-panel p-6 text-center space-y-2">
-            <Sparkles className="mx-auto h-7 w-7 text-accent-brand" />
-            <div className="text-sm font-bold">Ready to talk</div>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Send a text or tap the <strong>Voice</strong> icon above to speak with Harmony directly.
+          <div className="mx-auto my-12 max-w-sm text-center space-y-2">
+            <div className="text-sm font-semibold text-[var(--text-primary)]">Start writing whenever you&apos;re ready</div>
+            <p className="text-xs text-[var(--text-muted)]">
+              Harmony responds thoughtfully and adapts only with your consent.
             </p>
           </div>
         ) : (
-          <AnimatePresence initial={false}>
-            {messages.map((m) => {
-              const isMine = m.sender_user_id === user?.id && m.sender_type === "user";
-              const isAI = m.sender_type === "ai";
-              const isSystem = m.sender_type === "system";
-              const meta = m.metadata_json || {};
-              const replyParent = m.reply_to_id ? messages.find((x) => x.id === m.reply_to_id) : null;
-
-              if (isSystem) {
-                return (
-                  <div
-                    key={m.id}
-                    className="mx-auto max-w-md rounded-full glass-pill px-4 py-1.5 text-center text-[11px] font-semibold text-[var(--text-secondary)]"
-                  >
-                    {m.content}
-                  </div>
-                );
-              }
-
-              if (isAI) {
-                const ivId = meta.intervention_id;
-                const open = !!whyOpen[m.id];
-                return (
-                  <motion.div
-                    key={m.id}
-                    initial={{ opacity: 0, y: 10, scale: 0.98 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    className="mx-auto max-w-2xl rounded-3xl bubble-ai p-4 sm:p-5 relative overflow-hidden"
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-2">
-                      <div className="flex items-center gap-2">
-                        <div className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-orange-500 to-amber-500 text-white shadow-sm">
-                          <Sparkles className="h-3.5 w-3.5" />
-                        </div>
-                        <span className="text-xs font-bold text-accent-brand">Harmony</span>
-                        <span className="rounded-full glass-pill px-2 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
-                          AI Companion
-                        </span>
-                      </div>
-                      <span className="text-[11px] text-[var(--text-secondary)]">
-                        {formatChatTime(m.created_at)}
-                      </span>
-                    </div>
-
-                    <p className="whitespace-pre-line text-sm leading-relaxed text-[var(--text-primary)]">
-                      {m.content.replace(/^@harmony\s*/i, "")}
-                    </p>
-
-                    {meta.common_ground_candidates?.length > 0 && (
-                      <div className="mt-3 rounded-2xl glass-subtle p-3 text-xs space-y-1">
-                        <div className="font-bold text-accent-brand">Common Ground Noticed</div>
-                        <ul className="list-disc pl-4 space-y-0.5 text-[var(--text-secondary)]">
-                          {meta.common_ground_candidates.map((c: string, i: number) => (
-                            <li key={i}>{c}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2 text-[11px] font-medium text-[var(--text-secondary)]">
-                      <button
-                        onClick={() => setWhyOpen((p) => ({ ...p, [m.id]: !p[m.id] }))}
-                        className="hover:text-[var(--text-primary)] transition"
-                      >
-                        {open ? "Hide note" : "Why Harmony spoke"}
-                      </button>
-
-                      {ivId && (
-                        <div className="flex items-center gap-2">
-                          {feedbackSent[ivId] ? (
-                            <span className="text-accent-brand font-semibold">{feedbackSent[ivId]}</span>
-                          ) : (
-                            <>
-                              <button
-                                onClick={() => submitFeedback(ivId, true)}
-                                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 hover:bg-emerald-500/15 hover:text-emerald-400"
-                              >
-                                <ThumbsUp className="h-3 w-3" /> Helpful
-                              </button>
-                              <button
-                                onClick={() => submitFeedback(ivId, false)}
-                                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 hover:bg-amber-500/15 hover:text-amber-400"
-                              >
-                                <ThumbsDown className="h-3 w-3" /> Off-base
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {open && (
-                      <div className="mt-2 rounded-2xl glass-subtle p-2.5 text-[11px] text-[var(--text-secondary)]">
-                        {meta.possible_emotion
-                          ? `Harmony noticed signs of ${meta.possible_emotion} (or possibly ${meta.alternative_interpretation || "neutral reflection"}) and stepped in to support clarity.`
-                          : "Harmony stepped in to keep dialogue balanced and clear."}
-                      </div>
-                    )}
-                  </motion.div>
-                );
-              }
-
-              return (
-                <motion.div
-                  key={m.id}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className={`flex flex-col ${isMine ? "items-end" : "items-start"}`}
-                >
-                  <div className={`flex max-w-[88%] sm:max-w-[70%] gap-2.5 ${isMine ? "flex-row-reverse" : "flex-row"}`}>
-                    <div
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white mt-4 shadow"
-                      style={{ backgroundColor: m.sender_avatar_color || "#ea580c" }}
-                    >
-                      {m.sender_name.slice(0, 2).toUpperCase()}
-                    </div>
-
-                    <div className="group space-y-1 min-w-0">
-                      <div className={`text-[11px] font-medium text-[var(--text-secondary)] ${isMine ? "text-right" : ""}`}>
-                        {isMine ? "You" : m.sender_name}
-                      </div>
-
-                      {replyParent && (
-                        <div className="rounded-xl border-l-2 border-orange-500 glass-subtle px-2.5 py-1 text-[11px] text-[var(--text-secondary)] truncate">
-                          Replying to {replyParent.sender_name}: {replyParent.content}
-                        </div>
-                      )}
-
-                      <div
-                        className={`rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
-                          isMine ? "bubble-outgoing rounded-tr-sm" : "bubble-incoming rounded-tl-sm"
-                        } ${m.is_deleted ? "italic opacity-65" : ""}`}
-                      >
-                        {editingId === m.id ? (
-                          <div className="flex items-center gap-2">
-                            <input
-                              value={editDraft}
-                              onChange={(e) => setEditDraft(e.target.value)}
-                              className="rounded-lg bg-black/20 px-2.5 py-1 text-sm text-white outline-none"
-                            />
-                            <button onClick={() => handleSaveEdit(m.id)} className="text-xs underline">
-                              Save
-                            </button>
-                            <button onClick={() => setEditingId(null)} className="text-xs opacity-80">
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
-                          <p className="whitespace-pre-line break-words">{m.content}</p>
-                        )}
-                      </div>
-
-                      <div className={`flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--text-secondary)] ${isMine ? "justify-end" : ""}`}>
-                        <span>
-                          {formatChatTime(m.created_at)}
-                          {m.is_edited ? " · edited" : ""}
-                        </span>
-
-                        {isMine && (
-                          <span>
-                            {m.delivery_status === "read" ? (
-                              <CheckCheck className="inline h-3.5 w-3.5 text-emerald-400" />
-                            ) : (
-                              <Check className="inline h-3.5 w-3.5" />
-                            )}
-                          </span>
-                        )}
-
-                        {Object.entries(
-                          m.reactions.reduce<Record<string, number>>((acc, r) => {
-                            acc[r.emoji] = (acc[r.emoji] || 0) + 1;
-                            return acc;
-                          }, {})
-                        ).map(([emoji, count]) => (
-                          <button
-                            key={emoji}
-                            onClick={() => handleReaction(m.id, emoji)}
-                            className="rounded-full glass-pill px-2 py-0.5 text-[11px]"
-                          >
-                            {emoji} {count}
-                          </button>
-                        ))}
-
-                        {!m.is_deleted && !isTerminated && (
-                          <div className="flex sm:hidden sm:group-hover:flex items-center gap-1 rounded-full glass-pill px-2 py-0.5 text-[11px]">
-                            {QUICK_REACTIONS.map((em) => (
-                              <button key={em} onClick={() => handleReaction(m.id, em)} className="hover:scale-125 transition">
-                                {em}
-                              </button>
-                            ))}
-                            <button onClick={() => setReplyTo(m)} className="p-0.5 hover:text-accent-brand" title="Reply">
-                              <Reply className="h-3 w-3" />
-                            </button>
-                            {isMine && (
-                              <>
-                                <button
-                                  onClick={() => {
-                                    setEditingId(m.id);
-                                    setEditDraft(m.content);
-                                  }}
-                                  className="p-0.5 hover:text-accent-brand"
-                                  title="Edit"
-                                >
-                                  <Edit3 className="h-3 w-3" />
-                                </button>
-                                <button onClick={() => handleDelete(m.id)} className="p-0.5 hover:text-accent-rose" title="Delete">
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </motion.div>
-              );
-            })}
-          </AnimatePresence>
+          messages.map((m) => (
+            <MessageRow
+              key={m.id}
+              m={m}
+              isMine={m.sender_user_id === user?.id && m.sender_type === "user"}
+              replyParent={m.reply_to_id ? messagesById.get(m.reply_to_id) : undefined}
+              isEditing={editingId === m.id}
+              editDraft={editingId === m.id ? editDraft : ""}
+              whyOpen={!!whyOpen[m.id]}
+              feedbackLabel={m.metadata_json?.intervention_id ? feedbackSent[m.metadata_json.intervention_id] : undefined}
+              isTerminated={isTerminated}
+              onToggleWhy={handleToggleWhy}
+              onFeedback={submitFeedback}
+              onReaction={handleReaction}
+              onReply={handleReply}
+              onStartEdit={handleStartEdit}
+              onEditDraftChange={setEditDraft}
+              onSaveEdit={handleSaveEdit}
+              onCancelEdit={handleCancelEdit}
+              onDelete={handleDelete}
+            />
+          ))
         )}
 
-        {/* Animated AI Working Effect */}
         <AnimatePresence>{aiThinking && <HarmonyWorkingAnimation />}</AnimatePresence>
 
         {typingUser && (
-          <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] px-2">
+          <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] px-1">
             <span className="flex gap-1">
-              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-orange-500" />
-              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-orange-500 [animation-delay:120ms]" />
-              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-orange-500 [animation-delay:240ms]" />
+              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#e15a56]" />
+              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#e15a56] [animation-delay:120ms]" />
+              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#e15a56] [animation-delay:240ms]" />
             </span>
             {typingUser}...
           </div>
@@ -835,40 +1093,34 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         <div ref={bottomRef} />
       </div>
 
-      {/* Floating Bottom Pill Composer */}
-      <div className="shrink-0 p-3 sm:p-4">
+      {/* Pinned Frosted Glass Pill Composer (mobile Screen 3 + desktop glass!) */}
+      <div className="shrink-0 bg-transparent md:border-t md:border-[var(--border-subtle)] md:glass-panel md:rounded-none md:border-x-0 md:border-b-0 px-3.5 sm:px-5 pt-2 safe-bottom">
         {isTerminated ? (
-          <div className="flex items-center justify-center gap-2 rounded-full glass-pill py-3 px-4 text-xs font-semibold text-[var(--text-secondary)]">
-            <Lock className="h-4 w-4" />
-            This conversation has ended and is now read-only.
+          <div className="mb-2 flex items-center justify-center gap-2 rounded-full glass-subtle py-2.5 px-4 text-xs text-[var(--text-secondary)]">
+            <Lock className="h-3.5 w-3.5" /> This conversation is closed and read-only.
           </div>
         ) : (
-          <>
+          <div className="mx-auto max-w-4xl pb-1.5">
             {errorMsg && (
-              <div className="mb-2 flex items-center justify-between gap-2 rounded-2xl bg-rose-500/15 px-3.5 py-1.5 text-xs font-medium text-accent-rose border border-rose-500/30">
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-rose-500/12 px-3 py-1.5 text-xs text-accent-rose border border-rose-500/25">
                 <span>{errorMsg}</span>
-                <button
-                  type="button"
-                  onClick={() => loadMessages(false)}
-                  className="shrink-0 underline font-semibold hover:opacity-80"
-                >
+                <button type="button" onClick={() => loadMessages(false)} className="underline font-semibold">
                   Retry
                 </button>
               </div>
             )}
             {replyTo && (
-              <div className="mb-2 flex items-center justify-between rounded-2xl glass-pill px-3.5 py-1.5 text-xs">
+              <div className="mb-2 flex items-center justify-between rounded-xl glass-subtle px-3 py-1.5 text-xs">
                 <span className="truncate text-[var(--text-secondary)]">
                   Replying to <strong>{replyTo.sender_name}</strong>: {replyTo.content}
                 </span>
-                <button onClick={() => setReplyTo(null)} className="text-accent-rose font-semibold ml-2">
+                <button type="button" onClick={() => setReplyTo(null)} className="text-accent-rose font-semibold ml-2">
                   Cancel
                 </button>
               </div>
             )}
-
             {emojiOpen && (
-              <div className="mb-2 flex flex-wrap gap-1.5 rounded-2xl glass-surface-strong p-2">
+              <div className="mb-2 flex flex-wrap gap-1 rounded-2xl glass-modal p-2">
                 {COMPOSER_EMOJIS.map((em) => (
                   <button
                     key={em}
@@ -877,7 +1129,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       setInput((prev) => prev + em);
                       setEmojiOpen(false);
                     }}
-                    className="rounded-xl px-2.5 py-1 text-base hover:bg-[var(--bg-elevated)] transition"
+                    className="rounded-lg px-2 py-1 text-base hover:bg-black/10 dark:hover:bg-white/10 transition"
                   >
                     {em}
                   </button>
@@ -885,11 +1137,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="flex items-center gap-2 rounded-full glass-pill p-1.5 shadow-lg">
+            <form
+              onSubmit={handleSubmit}
+              className="flex items-center gap-2 rounded-full glass-surface-strong px-3.5 py-2 min-h-[54px]"
+            >
               <button
                 type="button"
                 onClick={() => setEmojiOpen((v) => !v)}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] transition"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition"
                 title="Emoji"
               >
                 <Smile className="h-4 w-4" />
@@ -902,7 +1157,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 onChange={(e) => {
                   setInput(e.target.value);
                   const now = Date.now();
-                  if (now - lastTypingSentRef.current > 1200) {
+                  if (now - lastTypingSentRef.current > 1400) {
                     lastTypingSentRef.current = now;
                     sendEvent({ type: "typing", room_id: roomId, is_typing: true });
                   }
@@ -913,8 +1168,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     handleSubmit(e);
                   }
                 }}
-                placeholder={voice.listening ? "Listening..." : frozen ? "Paused for safety..." : placeholder}
-                className="flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+                placeholder={voiceListening ? "Listening..." : frozen ? "Paused for safety..." : placeholder}
+                className="flex-1 resize-none bg-transparent px-2 py-1.5 text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none max-h-32"
               />
 
               {!hideAiToggle && !inputLocked && (
@@ -922,86 +1177,112 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   type="button"
                   onClick={askHarmonyNow}
                   disabled={sending}
-                  className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full bg-orange-500/15 border border-orange-500/35 px-3 text-[11px] font-bold text-accent-brand hover:bg-orange-500/25 disabled:opacity-40 transition"
-                  title="Ask Harmony"
+                  className="hidden sm:inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-[#db4c8a]/12 border border-[#db4c8a]/25 px-2.5 text-[11px] font-semibold text-accent-brand hover:bg-[#db4c8a]/20 disabled:opacity-40 transition"
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Ask AI</span>
+                  <Sparkles className="h-3 w-3" />
+                  <span>Ask AI</span>
                 </button>
               )}
 
               <button
                 type="button"
-                onClick={handleInlineVoiceMic}
+                onClick={openVoiceAndListen}
                 disabled={inputLocked}
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition ${
-                  voice.listening
-                    ? "bg-amber-500 text-white animate-pulse"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition ${
+                  voiceListening ? "harmony-cta-gradient" : "text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10"
                 }`}
-                title="Voice input"
+                title="Open voice mode"
               >
-                {voice.listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                {voiceListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
               </button>
 
               <button
                 type="submit"
                 disabled={inputLocked || !input.trim()}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-r from-brand-600 to-orange-500 text-white shadow-md hover:opacity-95 disabled:opacity-40 transition"
+                className="harmony-cta-gradient flex h-9 w-9 shrink-0 items-center justify-center rounded-full disabled:opacity-35 disabled:shadow-none"
                 title="Send"
               >
-                <Send className="h-4 w-4" />
+                <ArrowUp className="h-4 w-4" strokeWidth={2.4} />
               </button>
             </form>
-          </>
+          </div>
         )}
       </div>
 
-      {/* Live AI Voice Connection Overlay */}
       <AnimatePresence>
-        <VoiceHarmonyOverlay
-          open={voiceOverlayOpen}
-          listening={voice.listening}
-          thinking={aiThinking || sending}
-          speaking={voice.speaking}
-          autoSpeak={voice.autoSpeak}
-          supported={voice.supported}
-          transcript={voice.transcript}
-          lastAiReply={lastAiReply}
-          onToggleListen={handleVoiceOverlayToggleListen}
-          onToggleAutoSpeak={() => voice.setAutoSpeak((v) => !v)}
-          onStopSpeaking={voice.stopSpeaking}
-          onClose={() => {
-            voice.stopListening();
-            voice.stopSpeaking();
-            setVoiceOverlayOpen(false);
-          }}
-        />
+        {voiceOverlayOpen && (
+          <VoiceHarmonyOverlay
+            open={voiceOverlayOpen}
+            listening={voiceListening}
+            thinking={aiThinking || sending}
+            speaking={voiceSpeaking}
+            autoSpeak={voiceAutoSpeak}
+            supported={voiceSupported}
+            paused={voicePaused}
+            transcript={voiceTranscript}
+            voiceError={voiceError}
+            lang={voiceLang}
+            lastAiReply={lastAiReply}
+            onChangeLang={(next) => {
+              setVoiceLang(next);
+              clearVoiceError();
+            }}
+            onToggleListen={handleVoiceOverlayToggleListen}
+            onTogglePause={handleVoiceOverlayTogglePause}
+            onToggleAutoSpeak={() => setVoiceAutoSpeak((v) => !v)}
+            onSendTranscript={() => {
+              const spoken = voiceTranscript.trim();
+              stopListening(true);
+              resetTranscript();
+              if (spoken) {
+                const payload = hideAiToggle ? spoken : `@harmony ${spoken}`;
+                sendMessageText(payload, true);
+              }
+            }}
+            onSendTypedCommand={(text) => {
+              window.clearTimeout(autoResumeVoiceRef.current);
+              stopListening(true);
+              clearVoiceError();
+              resetTranscript();
+              primeAudio();
+              const payload = hideAiToggle ? text : `@harmony ${text}`;
+              sendMessageText(payload, true);
+            }}
+            onClose={() => {
+              window.clearTimeout(autoResumeVoiceRef.current);
+              pausedByUserRef.current = true;
+              setVoicePaused(false);
+              stopAllVoice();
+              setVoiceOverlayOpen(false);
+              onVoiceClosed?.();
+            }}
+          />
+        )}
       </AnimatePresence>
 
-      {/* End Chat Confirmation */}
       {confirmEndOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-3xl glass-surface-strong p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-3xl glass-modal p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold flex items-center gap-2">
+              <h3 className="text-base font-semibold flex items-center gap-2 text-[var(--text-primary)]">
                 <PowerOff className="h-4 w-4 text-accent-rose" /> End Conversation?
               </h3>
-              <button onClick={() => setConfirmEndOpen(false)}>
+              <button type="button" onClick={() => setConfirmEndOpen(false)} className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
                 <X className="h-4 w-4" />
               </button>
             </div>
             <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-              This closes the chat completely for both participants. No new messages can be sent, and the history stays read-only.
+              This closes the chat for all participants. History remains read-only.
             </p>
             <div className="flex gap-2 justify-end">
-              <button onClick={() => setConfirmEndOpen(false)} className="rounded-full glass-pill px-4 py-2 text-xs font-semibold">
+              <button type="button" onClick={() => setConfirmEndOpen(false)} className="rounded-full glass-pill px-4 py-2 text-xs font-semibold">
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={confirmTerminate}
                 disabled={ending}
-                className="rounded-full bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                className="rounded-full bg-rose-600 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
               >
                 {ending ? "Ending..." : "End Session"}
               </button>

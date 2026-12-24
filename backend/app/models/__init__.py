@@ -26,6 +26,12 @@ from app.models.harmony import (
     Feedback,
     AuditLog,
 )
+from app.models.personality import (
+    PersonalityProfile,
+    BehaviourObservation,
+    ConversationState,
+    PersonalityScoreHistory,
+)
 
 __all__ = [
     "AdminInvite",
@@ -55,4 +61,8 @@ __all__ = [
     "Notification",
     "Feedback",
     "AuditLog",
+    "PersonalityProfile",
+    "BehaviourObservation",
+    "ConversationState",
+    "PersonalityScoreHistory",
 ]

@@ -17,6 +17,10 @@ from app.ai_harmony.agents import (
 )
 from app.ai_harmony.context import collect_stage1_context
 from app.ai_harmony.gate import evaluate_stage0_gate
+from app.ai_harmony.personality.engine import run_stage1b_realtime
+from app.ai_harmony.personality.policy import build_adaptive_policy, build_single_user_summary, merge_situational_state
+from app.ai_harmony.personality.behavior_analyzer import analyze_message_behavior
+from app.ai_harmony.personality.types import AdaptiveResponsePolicy, PersonalityContextBundle
 from app.ai_harmony.providers import extract_json_object, provider_router
 from app.ai_harmony.validator import (
     HUMAN_ESCALATION_MESSAGE,
@@ -67,6 +71,12 @@ class HarmonyState(TypedDict, total=False):
     model_used: str
     total_tokens: int
     decision: HarmonyDecision
+    # Stage 1B Continuous Personality Orchestration (V2)
+    personality_bundle: Any
+    personality_policy: Any
+    personality_signals_detected: List[Dict[str, Any]]
+    strategy_passed_to_llm: bool
+    last_llm_understanding_dict: Dict[str, Any]
 
 
 async def _node_stage0_gate(state: HarmonyState) -> Dict[str, Any]:
@@ -104,9 +114,61 @@ async def _node_stage2_and_orchestrator(state: HarmonyState) -> Dict[str, Any]:
     latest = state["latest_message"]
     gate_signals = state["gate"].signals
 
-    # Parallel execution of ContextAgent and lightweight SafetyAgent
-    (ctx_out, understanding, llm_res) = await run_context_agent(context, latest, gate_signals)
-    safety_out = await run_safety_agent(context, latest, understanding)
+    # Truly parallel execution of ContextAgent (LLM JSON) and SafetyAgent (0 LLM rules)
+    (ctx_out, understanding, llm_res), safety_out = await asyncio.gather(
+        run_context_agent(context, latest, gate_signals),
+        run_safety_agent(context, latest),
+    )
+
+    # Stage 1B real-time policy refinement using piggybacked ContextAgent cues (0 extra LLM calls!)
+    bundle: Optional[PersonalityContextBundle] = state.get("personality_bundle")
+    policy = state.get("personality_policy")
+    signals_detected_trace: List[Dict[str, Any]] = []
+    if bundle is not None and bundle.detected_signals:
+        signals_detected_trace = [
+            {"key": s.signal_key, "evidence": s.evidence_value, "confidence": s.confidence, "level": s.dimension_level}
+            for s in bundle.detected_signals
+        ]
+    if bundle is not None and bundle.enabled:
+        try:
+            settings = get_settings()
+            u_dict = understanding.model_dump()
+            signals, sit_ev, _w, is_corr = analyze_message_behavior(latest, llm_understanding=u_dict)
+            signals_detected_trace = [
+                {"key": s.signal_key, "evidence": s.evidence_value, "confidence": s.confidence, "level": s.dimension_level}
+                for s in signals
+            ]
+            merged_sit = merge_situational_state(
+                bundle.prior_situational,
+                sit_ev,
+                alpha=settings.PERSONALITY_EMA_ALPHA_SITUATIONAL,
+                decay=settings.PERSONALITY_SITUATIONAL_DECAY,
+                is_correction=is_corr,
+            )
+            acting_summary = (
+                build_single_user_summary(
+                    bundle.acting_user_profile_snapshot,
+                    min_ev=settings.PERSONALITY_MIN_EVIDENCE_FOR_PERSONALIZATION,
+                    conf_floor=settings.PERSONALITY_CONFIDENCE_FLOOR,
+                )
+                if (bundle.acting_user_consented_personalization and bundle.acting_user_profile_snapshot)
+                else {"has_prefs": False}
+            )
+            if bundle.avoid_check_ins_detected and acting_summary.get("has_prefs"):
+                acting_summary["avoid_check_ins"] = True
+            policy = build_adaptive_policy(
+                room_type=context.get("room_type", "bridge"),
+                mode=bundle.mode,
+                acting_summary=acting_summary,
+                participant_summaries=bundle.room_participant_summaries,
+                situational=merged_sit,
+                signals_count=len(signals),
+                inactive_reason=bundle.inactive_reason,
+            )
+        except Exception as exc:
+            if policy is not None:
+                policy.fallback_used = True
+                policy.error_code = type(exc).__name__
 
     executions = list(state.get("executions", []))
     agent_messages = list(state.get("agent_messages", []))
@@ -177,6 +239,9 @@ async def _node_stage2_and_orchestrator(state: HarmonyState) -> Dict[str, Any]:
         "provider_used": llm_res.provider,
         "model_used": llm_res.model,
         "total_tokens": state.get("total_tokens", 0) + llm_res.token_count,
+        "personality_policy": policy,
+        "personality_signals_detected": signals_detected_trace,
+        "last_llm_understanding_dict": understanding.model_dump(),
     }
 
 
@@ -197,43 +262,55 @@ async def _node_stage4_specialists(state: HarmonyState) -> Dict[str, Any]:
     model_used = state.get("model_used", "")
 
     safety_out = outputs["SafetyAgent"]
-    research_out: Optional[AgentOutput] = None
-    reasoning_out: Optional[AgentOutput] = None
+    research_out: Optional[AgentOutput] = outputs.get("ResearchAgent")
+    reasoning_out: Optional[AgentOutput] = outputs.get("ReasoningAgent")
+    planning_out: Optional[AgentOutput] = outputs.get("PlanningAgent")
+    policy = state.get("personality_policy")
+    is_retry = state.get("retry_count", 0) > 0
 
-    # Parallel batch 1: ResearchAgent (if selected) + PlanningAgent
-    coros = []
-    labels = []
-    if "ResearchAgent" in selected:
-        coros.append(run_research_agent(context, understanding))
-        labels.append("ResearchAgent")
-    coros.append(run_planning_agent(context, understanding, state["gate"].signals, safety_out))
-    labels.append("PlanningAgent")
+    # Targeted retry optimization: on Stage 6 retry, reuse already-computed Research, Planning & Reasoning!
+    if not (is_retry and planning_out is not None):
+        # Parallel batch 1: ResearchAgent (if selected) + PlanningAgent
+        coros = []
+        labels = []
+        if "ResearchAgent" in selected:
+            coros.append(run_research_agent(context, understanding))
+            labels.append("ResearchAgent")
+        coros.append(
+            run_planning_agent(
+                context,
+                understanding,
+                state["gate"].signals,
+                safety_out,
+                personality_policy=policy,
+            )
+        )
+        labels.append("PlanningAgent")
 
-    results = await asyncio.gather(*coros)
-    for label, res in zip(labels, results):
-        outputs[label] = res
-        executions.append({
-            "agent_name": label,
-            "stage": "Stage 4 - Specialist",
-            "status": "completed",
-            "output_json": res.model_dump(),
-            "confidence": res.confidence,
-            "duration_ms": 8,
-        })
-        if label == "ResearchAgent":
-            research_out = res
+        results = await asyncio.gather(*coros)
+        for label, res in zip(labels, results):
+            outputs[label] = res
+            executions.append({
+                "agent_name": label,
+                "stage": "Stage 4 - Specialist",
+                "status": "completed",
+                "output_json": res.model_dump(),
+                "confidence": res.confidence,
+                "duration_ms": 8,
+            })
+            if label == "ResearchAgent":
+                research_out = res
 
-    planning_out = outputs["PlanningAgent"]
+        planning_out = outputs["PlanningAgent"]
+        if research_out:
+            agent_messages.append({
+                "from_agent": "ResearchAgent",
+                "to_agent": "ReasoningAgent",
+                "message_type": "finding",
+                "payload_json": research_out.findings,
+            })
+
     planned_action = planning_out.findings.get("action", "SILENCE")
-
-    # Mark tasks completed / update handoffs
-    if research_out:
-        agent_messages.append({
-            "from_agent": "ResearchAgent",
-            "to_agent": "ReasoningAgent",
-            "message_type": "finding",
-            "payload_json": research_out.findings,
-        })
 
     # If PlanningAgent decides SILENCE or ESCALATE, skip Reasoning & Communication LLM calls (latency & cost optimization!)
     if planned_action in ("SILENCE", "ESCALATE"):
@@ -245,8 +322,8 @@ async def _node_stage4_specialists(state: HarmonyState) -> Dict[str, Any]:
             "draft_text": HUMAN_ESCALATION_MESSAGE if planned_action == "ESCALATE" else "",
         }
 
-    # ReasoningAgent if selected
-    if "ReasoningAgent" in selected:
+    # ReasoningAgent if selected (skip re-running on targeted validation retry!)
+    if "ReasoningAgent" in selected and not (is_retry and reasoning_out is not None):
         r_research = research_out or AgentOutput(agent_name="ResearchAgent", findings={"shared_needs_pool": []})
         reasoning_out, r_llm = await run_reasoning_agent(context, understanding, r_research, latest)
         outputs["ReasoningAgent"] = reasoning_out
@@ -268,7 +345,7 @@ async def _node_stage4_specialists(state: HarmonyState) -> Dict[str, Any]:
             "payload_json": reasoning_out.findings,
         })
 
-    # CommunicationAgent
+    # CommunicationAgent (receives sanitized Stage 1B style directives & clinical_disclaimer_needed)
     comm_out, c_llm = await run_communication_agent(
         context=context,
         latest_message=latest,
@@ -276,6 +353,8 @@ async def _node_stage4_specialists(state: HarmonyState) -> Dict[str, Any]:
         reasoning_out=reasoning_out,
         planning_out=planning_out,
         retry_feedback=state.get("retry_feedback", ""),
+        personality_policy=policy,
+        clinical_disclaimer_needed=bool(safety_out.findings.get("clinical_disclaimer_needed", False)),
     )
     outputs["CommunicationAgent"] = comm_out
     total_tokens += c_llm.token_count
@@ -302,6 +381,7 @@ async def _node_stage4_specialists(state: HarmonyState) -> Dict[str, Any]:
         "total_tokens": total_tokens,
         "provider_used": provider_used,
         "model_used": model_used,
+        "strategy_passed_to_llm": bool((comm_out.findings or {}).get("strategy_passed_to_llm", False)),
     }
 
 
@@ -408,6 +488,7 @@ async def _node_stage7_decide(state: HarmonyState) -> Dict[str, Any]:
 
     candidates = reasoning_out.findings.get("common_ground_candidates", []) if reasoning_out else []
     suggested_agreement = reasoning_out.findings.get("suggested_agreement") if reasoning_out else None
+    policy: Optional[AdaptiveResponsePolicy] = state.get("personality_policy")
 
     decision = HarmonyDecision(
         decision_type=decision_type,
@@ -427,6 +508,8 @@ async def _node_stage7_decide(state: HarmonyState) -> Dict[str, Any]:
         token_count=state.get("total_tokens", 0),
         retry_count=state.get("retry_count", 0),
         validation_passed=validation.passed or validation.should_escalate,
+        personality_mode=policy.mode if policy else "disabled",
+        personality_note=policy.user_facing_note if policy else "",
     )
     return {"decision": decision}
 
@@ -518,6 +601,18 @@ async def execute_harmony_pipeline(
             .count()
         )
 
+    # Stage 1B Continuous Personality Orchestration — real-time read-only path (0 extra LLM calls)
+    stage1b_bundle = run_stage1b_realtime(
+        db,
+        room_type=room.room_type,
+        conversation_id=conversation.id,
+        acting_user_id=acting_user_id,
+        participant_ids=participant_ids,
+        latest_message=trigger_message.content,
+    )
+    if stage1b_bundle.forbidden_personality_tokens:
+        context["forbidden_personality_tokens"] = stage1b_bundle.forbidden_personality_tokens
+
     initial_state: HarmonyState = {
         "latest_message": trigger_message.content,
         "acting_user_id": acting_user_id,
@@ -534,13 +629,51 @@ async def execute_harmony_pipeline(
         "start_ts": time.monotonic(),
         "retry_count": 0,
         "total_tokens": 0,
+        "personality_bundle": stage1b_bundle,
+        "personality_policy": stage1b_bundle.policy,
+        "personality_signals_detected": [
+            {"key": s.signal_key, "evidence": s.evidence_value, "confidence": s.confidence, "level": s.dimension_level}
+            for s in stage1b_bundle.detected_signals
+        ],
+        "strategy_passed_to_llm": False,
+        "last_llm_understanding_dict": {},
     }
 
     final_state = await HARMONY_GRAPH.ainvoke(initial_state)
     decision: HarmonyDecision = final_state["decision"]
     gate: GateResult = final_state["gate"]
+    final_policy: Optional[AdaptiveResponsePolicy] = final_state.get("personality_policy")
+    final_bundle: PersonalityContextBundle = final_state.get("personality_bundle") or stage1b_bundle
+    strategy_passed = bool(final_state.get("strategy_passed_to_llm", False))
 
-    # Stage 8/9: Persist AIIntervention, AgentExecutions, AgentMessages, Tasks
+    # Stage 8/9: ALWAYS record privacy-safe execution visibility (never stores raw user message or PII!)
+    strategy_generated = bool(final_policy and final_policy.enabled and final_policy.mode in ("personalized", "adaptive"))
+    style_preview = final_policy.to_prompt_block() if (final_policy and strategy_passed) else ""
+    personality_trace: Dict[str, Any] = {
+        "engine_enabled": bool(get_settings().PERSONALITY_ENGINE_ENABLED),
+        "mode": final_policy.mode if final_policy else "disabled",
+        "effective_mode": final_policy.mode if final_policy else "disabled",
+        "inactive_reason": (final_policy.inactive_reason if final_policy else final_bundle.inactive_reason) or "",
+        "personalization_consent": bool(final_bundle.acting_user_consented_personalization),
+        "learning_consent": bool(final_bundle.acting_user_consented_learning),
+        "profile_loaded": bool(final_bundle.has_profile),
+        "profile_version": final_bundle.profile_version,
+        "strategy_generated": strategy_generated,
+        "strategy_passed_to_llm": strategy_passed,
+        "applied_to_prompt": bool(final_policy.applied_to_prompt) if final_policy else False,
+        "applied_to_intervention": bool(final_policy.applied_to_intervention) if final_policy else False,
+        "fallback_used": bool(final_policy.fallback_used) if final_policy else False,
+        "error": (final_policy.error_code if final_policy else final_bundle.error_code) or "",
+        "strategy_summary": final_policy.to_safe_summary() if (final_policy and final_policy.enabled) else {},
+        "style_block_preview": style_preview,
+        "signals_count": len(final_state.get("personality_signals_detected") or []),
+        "signals_detected": final_state.get("personality_signals_detected") or [],
+        "user_facing_note": final_policy.user_facing_note if final_policy else "",
+        "situational": final_policy.situational.model_dump() if (final_policy and final_policy.situational) else None,
+        "background_learning": {"completed": False, "reason": "pending", "observations_added": 0},
+        "llm_understanding_snapshot": final_state.get("last_llm_understanding_dict") or None,
+    }
+
     intervention = AIIntervention(
         room_id=room.id,
         conversation_id=conversation.id,
@@ -564,6 +697,7 @@ async def execute_harmony_pipeline(
             "gate_signals": gate.signals,
             "common_ground_candidates": decision.common_ground_candidates,
             "suggested_agreement": decision.suggested_agreement,
+            "personality": personality_trace,
         },
     )
     db.add(intervention)
