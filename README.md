@@ -1,1 +1,0 @@
-# namastey_homes
