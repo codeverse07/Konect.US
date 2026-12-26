@@ -21,9 +21,11 @@ export const OnboardingPage: React.FC = () => {
     user?.preferences.ai_intervention_style || "balanced"
   );
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleFinish = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg(null);
     setSaving(true);
     try {
       await api.patch("/api/users/me/profile", {
@@ -57,18 +59,20 @@ export const OnboardingPage: React.FC = () => {
       else if (intent === "bridge") navigate("/bridge");
       else if (intent === "personality") navigate("/personality");
       else navigate("/");
+    } catch (err: any) {
+      setErrorMsg(err.message || "Could not finish setup. Please try again.");
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="konect-ambient-bg min-h-screen flex items-center justify-center p-6 text-[var(--text-primary)]">
+    <div className="konect-ambient-bg flex h-full w-full flex-col items-center scroll-y-touch px-4 sm:px-6 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.75rem,env(safe-area-inset-bottom))] text-[var(--text-primary)]">
       <motion.form
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         onSubmit={handleFinish}
-        className="relative z-10 w-full max-w-lg rounded-3xl glass-panel p-7 sm:p-9 space-y-6"
+        className="relative z-10 my-auto w-full max-w-lg rounded-3xl glass-panel p-5 sm:p-9 space-y-6"
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -83,6 +87,12 @@ export const OnboardingPage: React.FC = () => {
           </div>
         </div>
 
+        {errorMsg && (
+          <div className="rounded-xl border border-rose-500/30 bg-rose-500/12 p-3 text-xs text-rose-400">
+            {errorMsg}
+          </div>
+        )}
+
         {step === 1 ? (
           <div className="space-y-5">
             <div>
@@ -96,6 +106,7 @@ export const OnboardingPage: React.FC = () => {
               <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">Display Name</label>
               <input
                 required
+                maxLength={120}
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 className="w-full rounded-xl glass-subtle px-3.5 py-2.5 text-sm outline-none focus:border-brand-400"
@@ -123,7 +134,7 @@ export const OnboardingPage: React.FC = () => {
               <label className="mb-2 block text-xs font-medium text-[var(--text-secondary)]">
                 Your natural conversation style
               </label>
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-2 gap-2.5 items-stretch">
                 {[
                   { id: "reflective", label: "Thoughtful & calm" },
                   { id: "direct", label: "Clear & direct" },
@@ -134,7 +145,7 @@ export const OnboardingPage: React.FC = () => {
                     type="button"
                     key={opt.id}
                     onClick={() => setCommStyle(opt.id)}
-                    className={`rounded-xl p-3 text-left text-xs font-medium border transition ${
+                    className={`flex h-full min-h-[48px] items-center rounded-xl p-3 text-left text-xs font-medium border transition ${
                       commStyle === opt.id
                         ? "border-brand-500 bg-brand-500/15 text-accent-brand"
                         : "border-[var(--border-subtle)] glass-subtle text-[var(--text-secondary)]"
@@ -187,7 +198,7 @@ export const OnboardingPage: React.FC = () => {
               </label>
 
               {allowAI && (
-                <div className="grid grid-cols-3 gap-2 pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 items-stretch">
                   {[
                     { id: "minimal", label: "Quiet", sub: "Rarely chimes in" },
                     { id: "balanced", label: "Balanced", sub: "Only when useful" },
@@ -197,14 +208,14 @@ export const OnboardingPage: React.FC = () => {
                       type="button"
                       key={s.id}
                       onClick={() => setAiStyle(s.id as any)}
-                      className={`rounded-xl p-2.5 text-left border transition ${
+                      className={`flex h-full flex-col justify-between rounded-xl p-3 text-left border transition ${
                         aiStyle === s.id
                           ? "border-harmony-400 bg-harmony-500/15"
                           : "border-[var(--border-subtle)] glass-subtle"
                       }`}
                     >
                       <div className="text-xs font-semibold">{s.label}</div>
-                      <div className="text-[10px] text-[var(--text-secondary)]">{s.sub}</div>
+                      <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">{s.sub}</div>
                     </button>
                   ))}
                 </div>

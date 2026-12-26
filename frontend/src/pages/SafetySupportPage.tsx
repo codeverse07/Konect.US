@@ -10,11 +10,16 @@ export const SafetySupportPage: React.FC = () => {
   const [severity, setSeverity] = useState("medium");
   const [description, setDescription] = useState("");
   const [submittedMsg, setSubmittedMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const load = async () => {
-    const [res, rpts] = await Promise.all([api.get("/api/safety/resources"), api.get("/api/safety/reports")]);
-    setInfo(res);
-    setReports(rpts);
+    try {
+      const [res, rpts] = await Promise.all([api.get("/api/safety/resources"), api.get("/api/safety/reports")]);
+      setInfo(res);
+      setReports(rpts);
+    } catch (err: any) {
+      setErrorMsg(err.message || "Could not load safety support information.");
+    }
   };
 
   useEffect(() => {
@@ -23,10 +28,20 @@ export const SafetySupportPage: React.FC = () => {
 
   const submitReport = async (e: React.FormEvent) => {
     e.preventDefault();
-    await api.post("/api/safety/reports", { category, severity, description, freeze_session: true });
-    setDescription("");
-    setSubmittedMsg("Your safety note has been logged for review.");
-    load();
+    setSubmittedMsg(null);
+    setErrorMsg(null);
+    if (description.trim().length < 5) {
+      setErrorMsg("Please provide a brief description (at least 5 characters).");
+      return;
+    }
+    try {
+      await api.post("/api/safety/reports", { category, severity, description: description.trim(), freeze_session: true });
+      setDescription("");
+      setSubmittedMsg("Your safety note has been logged for review.");
+      load();
+    } catch (err: any) {
+      setErrorMsg(err.message || "Could not submit your safety report. Please try again.");
+    }
   };
 
   return (
@@ -47,14 +62,14 @@ export const SafetySupportPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid gap-4 md:grid-cols-2 items-stretch">
           {(info?.resources || []).map((r: any, i: number) => (
-            <div key={i} className="rounded-2xl bg-[var(--bg-surface-solid)] border border-[var(--border-subtle)] p-4 space-y-1.5 shadow-sm">
+            <div key={i} className="flex h-full flex-col rounded-2xl bg-[var(--bg-surface-solid)] border border-[var(--border-subtle)] p-4 space-y-1.5 shadow-sm">
               <div className="flex items-center gap-2 font-bold text-sm text-[var(--text-primary)]">
-                <ShieldAlert className="h-4 w-4 text-accent-amber" /> {r.title}
+                <ShieldAlert className="h-4 w-4 shrink-0 text-accent-amber" /> {r.title}
               </div>
               <div className="text-xs font-semibold text-accent-brand">{r.contact}</div>
-              <p className="text-xs text-[var(--text-secondary)]">{r.description}</p>
+              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">{r.description}</p>
             </div>
           ))}
         </div>
@@ -66,6 +81,9 @@ export const SafetySupportPage: React.FC = () => {
           </h2>
           {submittedMsg && (
             <div className="rounded-xl bg-emerald-500/15 p-3 text-xs font-semibold text-emerald-500">{submittedMsg}</div>
+          )}
+          {errorMsg && (
+            <div className="rounded-xl bg-rose-500/15 border border-rose-500/30 p-3 text-xs font-semibold text-rose-400">{errorMsg}</div>
           )}
           <div className="grid sm:grid-cols-2 gap-3">
             <select
@@ -92,6 +110,8 @@ export const SafetySupportPage: React.FC = () => {
           </div>
           <textarea
             required
+            minLength={5}
+            maxLength={4000}
             rows={3}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
@@ -107,11 +127,11 @@ export const SafetySupportPage: React.FC = () => {
           <div className="space-y-2">
             <h3 className="text-sm font-bold">Your Submitted Reports</h3>
             {reports.map((rep) => (
-              <div key={rep.id} className="rounded-xl bg-[var(--bg-surface-solid)] border border-[var(--border-subtle)] p-3 text-xs flex justify-between items-center">
-                <div>
-                  <span className="font-bold capitalize">{rep.category.replace("_", " ")}</span> · {rep.description}
+              <div key={rep.id} className="rounded-xl bg-[var(--bg-surface-solid)] border border-[var(--border-subtle)] p-3 text-xs flex flex-wrap justify-between items-start gap-2">
+                <div className="min-w-0 flex-1 break-words">
+                  <span className="font-bold capitalize">{rep.category.replace(/_/g, " ")}</span> · {rep.description}
                 </div>
-                <span className="rounded-full glass-subtle px-2.5 py-0.5 text-[11px] font-bold text-accent-amber capitalize">
+                <span className="shrink-0 rounded-full glass-subtle px-2.5 py-0.5 text-[11px] font-bold text-accent-amber capitalize">
                   {rep.status}
                 </span>
               </div>

@@ -151,9 +151,13 @@ export const BridgePage: React.FC = () => {
   const handleCreateBridge = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateErr(null);
+    if (cTitle.trim().length < 2) {
+      setCreateErr("Title must be at least 2 characters.");
+      return;
+    }
     try {
       const created = await api.post<BridgeSession>("/api/bridge/sessions", {
-        title: cTitle,
+        title: cTitle.trim(),
         topic: cTopic,
         mode: cMode,
         invitee_identifier: cInvitee.trim() || null,
@@ -176,14 +180,18 @@ export const BridgePage: React.FC = () => {
   };
 
   const respondInvitation = async (invId: string, action: "accept" | "decline") => {
-    const updated = await api.post<BridgeSession>(`/api/bridge/invitations/${invId}/respond`, { action });
-    await loadAll(updated.id);
-    if (action === "accept") {
-      setWorkspaceTab("private");
-      setMobileShowDetail(true);
-      showToast("Invitation accepted");
-    } else {
-      showToast("Invitation declined", "info");
+    try {
+      const updated = await api.post<BridgeSession>(`/api/bridge/invitations/${invId}/respond`, { action });
+      await loadAll(updated.id);
+      if (action === "accept") {
+        setWorkspaceTab("private");
+        setMobileShowDetail(true);
+        showToast("Invitation accepted");
+      } else {
+        showToast("Invitation declined", "info");
+      }
+    } catch (err: any) {
+      showToast(err.message || "Could not respond to invitation.", "error");
     }
   };
 
@@ -201,10 +209,14 @@ export const BridgePage: React.FC = () => {
   const savePrivateAndCoach = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeBridge) return;
+    if (rawNarrative.trim().length < 5) {
+      showToast("Please share a bit more about your perspective (at least 5 characters).", "error");
+      return;
+    }
     setSavingPriv(true);
     try {
       const p = await api.put<PrivatePerspective>(`/api/bridge/sessions/${activeBridge.id}/private`, {
-        raw_narrative: rawNarrative,
+        raw_narrative: rawNarrative.trim(),
         feelings_stated: feelings,
         core_needs: needs,
         ask_ai_coach: true,
@@ -212,17 +224,23 @@ export const BridgePage: React.FC = () => {
       setPrivatePersp(p);
       setApprovedSummary(p.ai_neutral_reframe || rawNarrative);
       showToast("Private perspective saved & neutral draft prepared");
+    } catch (err: any) {
+      showToast(err.message || "Could not save your private perspective.", "error");
     } finally {
       setSavingPriv(false);
     }
   };
 
   const approveAndShare = async () => {
-    if (!activeBridge || !approvedSummary.trim()) return;
+    if (!activeBridge) return;
+    if (approvedSummary.trim().length < 5) {
+      showToast("Please write at least 5 characters for the summary you want to share.", "error");
+      return;
+    }
     setSharingConsent(true);
     try {
       const updated = await api.post<BridgeSession>(`/api/bridge/sessions/${activeBridge.id}/share`, {
-        approved_summary: approvedSummary,
+        approved_summary: approvedSummary.trim(),
         shared_needs: sharedNeedsText.split(",").map((s) => s.trim()).filter(Boolean),
         shared_boundaries: sharedBoundariesText.split(",").map((s) => s.trim()).filter(Boolean),
         ready_for_shared_room: true,
@@ -235,6 +253,8 @@ export const BridgePage: React.FC = () => {
       } else {
         showToast("Shared! Waiting for the other person to share theirs.");
       }
+    } catch (err: any) {
+      showToast(err.message || "Could not share your summary.", "error");
     } finally {
       setSharingConsent(false);
     }
@@ -243,43 +263,67 @@ export const BridgePage: React.FC = () => {
   const proposeAgreement = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeBridge || !newAgreement.trim()) return;
-    await api.post(`/api/bridge/sessions/${activeBridge.id}/agreements`, { text: newAgreement.trim() });
-    setNewAgreement("");
-    showToast("Next step added");
-    loadAll(activeBridge.id);
+    if (newAgreement.trim().length < 3) {
+      showToast("Please enter at least 3 characters for a next step.", "error");
+      return;
+    }
+    try {
+      await api.post(`/api/bridge/sessions/${activeBridge.id}/agreements`, { text: newAgreement.trim() });
+      setNewAgreement("");
+      showToast("Next step added");
+      loadAll(activeBridge.id);
+    } catch (err: any) {
+      showToast(err.message || "Could not add next step.", "error");
+    }
   };
 
   const confirmAgreement = async (agId: string, status: "agreed" | "unresolved") => {
     if (!activeBridge) return;
-    await api.post(`/api/bridge/sessions/${activeBridge.id}/agreements/${agId}/confirm`, { status });
-    loadAll(activeBridge.id);
+    try {
+      await api.post(`/api/bridge/sessions/${activeBridge.id}/agreements/${agId}/confirm`, { status });
+      loadAll(activeBridge.id);
+    } catch (err: any) {
+      showToast(err.message || "Could not update agreement.", "error");
+    }
   };
 
   const handleLifecycle = async (action: "pause" | "resume" | "conclude" | "terminate" | "mark_unresolved" | "leave") => {
     if (!activeBridge) return;
-    await api.post(`/api/bridge/sessions/${activeBridge.id}/status`, { action });
-    showToast(
-      action === "terminate" || action === "conclude" ? "Conversation ended" : `Conversation ${action}d`,
-      "info"
-    );
-    loadAll(activeBridge.id);
+    try {
+      await api.post(`/api/bridge/sessions/${activeBridge.id}/status`, { action });
+      showToast(
+        action === "terminate" || action === "conclude" ? "Conversation ended" : `Conversation ${action}d`,
+        "info"
+      );
+      loadAll(activeBridge.id);
+    } catch (err: any) {
+      showToast(err.message || "Could not update conversation status.", "error");
+    }
   };
 
   const submitSafety = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeBridge) return;
-    await api.post("/api/safety/reports", {
-      room_id: activeBridge.room_id,
-      bridge_session_id: activeBridge.id,
-      category: safetyCat,
-      severity: "high",
-      description: safetyDesc,
-      freeze_session: true,
-    });
-    setShowSafetyModal(false);
-    setSafetyDesc("");
-    loadAll(activeBridge.id);
-    navigate("/safety");
+    if (safetyDesc.trim().length < 5) {
+      showToast("Please provide a brief description (at least 5 characters).", "error");
+      return;
+    }
+    try {
+      await api.post("/api/safety/reports", {
+        room_id: activeBridge.room_id,
+        bridge_session_id: activeBridge.id,
+        category: safetyCat,
+        severity: "high",
+        description: safetyDesc.trim(),
+        freeze_session: true,
+      });
+      setShowSafetyModal(false);
+      setSafetyDesc("");
+      loadAll(activeBridge.id);
+      navigate("/safety");
+    } catch (err: any) {
+      showToast(err.message || "Could not submit safety report.", "error");
+    }
   };
 
   const rightPanel = activeBridge ? (
@@ -452,7 +496,7 @@ export const BridgePage: React.FC = () => {
         <div className="flex flex-1 min-h-0">
           {/* Conversation List Column */}
           <div
-            className={`w-full md:w-72 shrink-0 flex-col border-r border-[var(--border-subtle)] p-3 space-y-3 overflow-y-auto ${
+            className={`w-full md:w-72 shrink-0 flex-col border-r border-[var(--border-subtle)] p-3 space-y-3 scroll-y-touch ${
               mobileShowDetail && activeBridge ? "hidden md:flex" : "flex"
             }`}
           >
@@ -583,7 +627,7 @@ export const BridgePage: React.FC = () => {
                 </div>
 
                 {workspaceTab === "private" ? (
-                  <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+                  <div className="flex-1 min-h-0 scroll-y-touch p-4 sm:p-6">
                     <div className="mx-auto max-w-3xl space-y-5">
                       <div className="rounded-2xl glass-card border-[#db4c8a]/30 p-4 text-xs">
                         <div className="font-bold text-accent-brand flex items-center gap-1.5">
@@ -720,7 +764,7 @@ export const BridgePage: React.FC = () => {
       {/* Create Bridge Modal */}
       {showCreate && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-          <form onSubmit={handleCreateBridge} className="w-full max-w-md rounded-3xl glass-modal p-6 space-y-4">
+          <form onSubmit={handleCreateBridge} className="w-full max-w-md max-h-[calc(100dvh-2rem)] scroll-y-touch rounded-3xl glass-modal p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold">Start a Shared Conversation</h2>
               <button type="button" onClick={() => setShowCreate(false)}>
@@ -733,6 +777,8 @@ export const BridgePage: React.FC = () => {
               <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">Conversation Title</label>
               <input
                 required
+                minLength={2}
+                maxLength={200}
                 value={cTitle}
                 onChange={(e) => setCTitle(e.target.value)}
                 placeholder="e.g., Weekend Plans or Clearing the Air"
@@ -754,18 +800,18 @@ export const BridgePage: React.FC = () => {
 
             <div>
               <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">Goal</label>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-stretch">
                 {(["connect", "understand", "resolve"] as const).map((m) => (
                   <button
                     type="button"
                     key={m}
                     onClick={() => setCMode(m)}
-                    className={`rounded-xl p-2.5 text-left border transition ${
+                    className={`flex h-full flex-col justify-start rounded-xl p-2.5 text-left border transition ${
                       cMode === m ? "border-brand-400 bg-brand-500/18" : "border-[var(--border-subtle)] glass-subtle"
                     }`}
                   >
                     <div className="text-xs font-semibold capitalize">{MODE_LABELS[m].title}</div>
-                    <div className="text-[10px] text-[var(--text-secondary)] leading-tight mt-0.5">
+                    <div className="text-[10.5px] text-[var(--text-secondary)] leading-snug mt-0.5">
                       {MODE_LABELS[m].hint}
                     </div>
                   </button>
@@ -796,7 +842,7 @@ export const BridgePage: React.FC = () => {
       {/* Shareable Invite Link Modal */}
       {showInviteModal && activeBridge && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-3xl glass-modal p-6 space-y-4">
+          <div className="w-full max-w-md max-h-[calc(100dvh-2rem)] scroll-y-touch rounded-3xl glass-modal p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold">Invite Someone to "{activeBridge.title}"</h2>
               <button onClick={() => setShowInviteModal(false)}>
@@ -831,7 +877,7 @@ export const BridgePage: React.FC = () => {
       {/* Safety Modal */}
       {showSafetyModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-          <form onSubmit={submitSafety} className="w-full max-w-md rounded-3xl glass-modal p-6 space-y-4">
+          <form onSubmit={submitSafety} className="w-full max-w-md max-h-[calc(100dvh-2rem)] scroll-y-touch rounded-3xl glass-modal p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between text-rose-400">
               <h2 className="text-lg font-bold flex items-center gap-2">
                 <ShieldAlert className="h-5 w-5" /> Safety & Human Support
@@ -856,6 +902,8 @@ export const BridgePage: React.FC = () => {
             </select>
             <textarea
               required
+              minLength={5}
+              maxLength={4000}
               rows={3}
               value={safetyDesc}
               onChange={(e) => setSafetyDesc(e.target.value)}

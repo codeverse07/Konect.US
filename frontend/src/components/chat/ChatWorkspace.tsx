@@ -873,9 +873,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   }, []);
 
   const handleReaction = useCallback(async (messageId: string, emoji: string) => {
-    const updated = await api.post<Message>(`/api/messaging/messages/${messageId}/reactions`, { emoji });
-    setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-  }, []);
+    try {
+      const updated = await api.post<Message>(`/api/messaging/messages/${messageId}/reactions`, { emoji });
+      setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+    } catch (err: any) {
+      showToast(err.message || "Could not update reaction.", "error");
+    }
+  }, [showToast]);
 
   const handleReply = useCallback((m: Message) => setReplyTo(m), []);
 
@@ -888,27 +892,39 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const handleSaveEdit = useCallback(async (messageId: string) => {
     if (!editDraft.trim()) return;
-    const updated = await api.patch<Message>(`/api/messaging/messages/${messageId}`, { content: editDraft.trim() });
-    setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-    setEditingId(null);
-  }, [editDraft]);
+    try {
+      const updated = await api.patch<Message>(`/api/messaging/messages/${messageId}`, { content: editDraft.trim() });
+      setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+      setEditingId(null);
+    } catch (err: any) {
+      showToast(err.message || "Could not save message edit.", "error");
+    }
+  }, [editDraft, showToast]);
 
   const handleDelete = useCallback(async (messageId: string) => {
-    const updated = await api.delete<Message>(`/api/messaging/messages/${messageId}`);
-    setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-  }, []);
+    try {
+      const updated = await api.delete<Message>(`/api/messaging/messages/${messageId}`);
+      setMessages((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+    } catch (err: any) {
+      showToast(err.message || "Could not delete message.", "error");
+    }
+  }, [showToast]);
 
   const submitFeedback = useCallback(async (interventionId: string, helpful: boolean) => {
-    await api.post("/api/harmony/feedback", {
-      intervention_id: interventionId,
-      helpful,
-      corrected_emotion: helpful ? "" : "off_base",
-    });
-    setFeedbackSent((prev) => ({
-      ...prev,
-      [interventionId]: helpful ? "Helpful" : "Feedback saved",
-    }));
-  }, []);
+    try {
+      await api.post("/api/harmony/feedback", {
+        intervention_id: interventionId,
+        helpful,
+        corrected_emotion: helpful ? "" : "off_base",
+      });
+      setFeedbackSent((prev) => ({
+        ...prev,
+        [interventionId]: helpful ? "Helpful" : "Feedback saved",
+      }));
+    } catch (err: any) {
+      showToast(err.message || "Could not save feedback.", "error");
+    }
+  }, [showToast]);
 
   const lastAiReply = useMemo(
     () => [...messages].reverse().find((m) => m.sender_type === "ai")?.content || "",
@@ -922,7 +938,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden mobile-chat-aura md:bg-none md:bg-transparent">
       {/* Mobile Screen 3 Floating Header ("✕ Close chat" centered pill + quick controls) */}
-      <div className="shrink-0 relative flex md:hidden items-center justify-between px-4 pt-3.5 pb-2.5">
+      <div className="safe-top shrink-0 relative flex md:hidden items-center justify-between px-4 pb-2.5">
         {onBackMobile ? (
           <button
             type="button"
@@ -1042,7 +1058,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       {/* Fast Scrolling Messages Stream (zero per-bubble blur!) */}
       <div
         ref={scrollRef}
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain pl-3.5 pr-4 sm:px-6 py-4 space-y-3.5"
+        className="flex-1 min-h-0 scroll-y-touch pl-3.5 pr-4 sm:px-6 py-4 space-y-3.5"
       >
         {loading ? (
           <div className="py-12 text-center text-xs text-[var(--text-muted)]">Loading conversation...</div>
@@ -1152,6 +1168,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
               <textarea
                 rows={1}
+                maxLength={6000}
                 value={input}
                 disabled={inputLocked}
                 onChange={(e) => {
@@ -1262,7 +1279,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       {confirmEndOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-3xl glass-modal p-6 space-y-4">
+          <div className="w-full max-w-sm max-h-[calc(100dvh-2rem)] scroll-y-touch rounded-3xl glass-modal p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold flex items-center gap-2 text-[var(--text-primary)]">
                 <PowerOff className="h-4 w-4 text-accent-rose" /> End Conversation?

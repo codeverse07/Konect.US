@@ -161,26 +161,34 @@ export const SanctuaryPage: React.FC = () => {
 
   const submitCheckin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await api.post<CheckIn>("/api/sanctuary/checkins", {
-      mood_label: mood,
-      intensity,
-      energy_level: energy,
-      note: ciNote,
-      tags: [],
-    });
-    setCheckins((p) => [res, ...p]);
-    setCiNote("");
-    showToast("Check-in saved");
+    try {
+      const res = await api.post<CheckIn>("/api/sanctuary/checkins", {
+        mood_label: mood,
+        intensity,
+        energy_level: energy,
+        note: ciNote,
+        tags: [],
+      });
+      setCheckins((p) => [res, ...p]);
+      setCiNote("");
+      showToast("Check-in saved");
+    } catch (err: any) {
+      showToast(err.message || "Could not save check-in.", "error");
+    }
   };
 
   const submitJournal = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!jTitle.trim() || !jContent.trim()) {
+      showToast("Please add both a title and entry text.", "error");
+      return;
+    }
     setJBusy(true);
     try {
       const res = await api.post<JournalEntry>("/api/sanctuary/journals", {
-        title: jTitle,
+        title: jTitle.trim(),
         prompt_used: jPrompt,
-        content: jContent,
+        content: jContent.trim(),
         mood_tag: mood.toLowerCase(),
         request_ai_reflection: true,
       });
@@ -189,15 +197,21 @@ export const SanctuaryPage: React.FC = () => {
       setJContent("");
       setJPrompt("");
       showToast("Private journal entry saved");
+    } catch (err: any) {
+      showToast(err.message || "Could not save journal entry.", "error");
     } finally {
       setJBusy(false);
     }
   };
 
   const deleteJournal = async (id: string) => {
-    await api.delete(`/api/sanctuary/journals/${id}`);
-    setJournals((p) => p.filter((j) => j.id !== id));
-    showToast("Entry removed", "info");
+    try {
+      await api.delete(`/api/sanctuary/journals/${id}`);
+      setJournals((p) => p.filter((j) => j.id !== id));
+      showToast("Entry removed", "info");
+    } catch (err: any) {
+      showToast(err.message || "Could not remove entry.", "error");
+    }
   };
 
   const activeSession = sessions.find((s) => s.id === activeRoomId);
@@ -325,7 +339,7 @@ export const SanctuaryPage: React.FC = () => {
                 </button>
               </div>
 
-              <div className="flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
+              <div className="flex-1 min-h-0 scroll-y-touch space-y-1 pr-0.5">
                 {sessions.length === 0 ? (
                   <p className="px-2 py-8 text-center text-xs text-[var(--text-muted)]">
                     No reflections yet. Tap + to start.
@@ -406,7 +420,7 @@ export const SanctuaryPage: React.FC = () => {
 
         {/* CHECK-IN TAB */}
         {tab === "checkin" && (
-          <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6">
+          <div className="flex-1 min-h-0 scroll-y-touch p-4 sm:p-6">
             <div className="mx-auto max-w-3xl grid gap-5 md:grid-cols-2">
               <form onSubmit={submitCheckin} className="rounded-2xl glass-card p-5 space-y-4">
                 <h2 className="text-sm font-semibold flex items-center gap-2">
@@ -477,7 +491,7 @@ export const SanctuaryPage: React.FC = () => {
 
         {/* JOURNAL TAB */}
         {tab === "journal" && (
-          <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6">
+          <div className="flex-1 min-h-0 scroll-y-touch p-4 sm:p-6">
             <div className="mx-auto max-w-4xl grid gap-5 md:grid-cols-2">
               <form onSubmit={submitJournal} className="rounded-2xl glass-card p-5 space-y-3">
                 <h2 className="text-sm font-semibold flex items-center gap-2">
@@ -559,7 +573,7 @@ export const SanctuaryPage: React.FC = () => {
               if (!modalTitle.trim()) return;
               createSession(modalTitle.trim(), pendingStarter, pendingVoice);
             }}
-            className="w-full max-w-sm rounded-3xl glass-modal p-6 space-y-4"
+            className="w-full max-w-sm max-h-[calc(100dvh-2rem)] scroll-y-touch rounded-3xl glass-modal p-5 sm:p-6 space-y-4"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-[var(--text-primary)]">
@@ -579,6 +593,7 @@ export const SanctuaryPage: React.FC = () => {
             <input
               autoFocus
               required
+              maxLength={200}
               value={modalTitle}
               onChange={(e) => setModalTitle(e.target.value)}
               placeholder="e.g., Sorting out today's meeting"

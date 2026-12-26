@@ -75,18 +75,47 @@ export const AdminAuthPage: React.FC<AdminAuthPageProps> = ({ lockedNormalUser =
     e.preventDefault();
     setError(null);
     setStatusMsg(null);
+
+    const trimmedName = name.trim();
+    const trimmedEmail = email.trim();
+    const trimmedToken = tokenInput.trim();
+
+    if (mode === "register") {
+      if (!trimmedName) {
+        setError("Please enter your full name.");
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+        setError("Please enter a valid email address.");
+        return;
+      }
+      if (password.length < 8) {
+        setError("Password must be at least 8 characters.");
+        return;
+      }
+    } else if (mode === "verify" || mode === "reset") {
+      if (trimmedToken.length < 8) {
+        setError("Please enter a valid verification token (at least 8 characters).");
+        return;
+      }
+      if (mode === "reset" && password.length < 8) {
+        setError("New password must be at least 8 characters.");
+        return;
+      }
+    }
+
     setBusy(true);
     try {
       if (mode === "login") {
         const res = await api.post<any>("/api/admin/login", {
-          email: email.trim(),
+          email: trimmedEmail,
           password,
         });
         await loginWithToken(res.access_token);
       } else if (mode === "register") {
         const res = await api.post<any>("/api/admin/onboard/register", {
-          name: name.trim(),
-          email: email.trim(),
+          name: trimmedName,
+          email: trimmedEmail,
           password,
         });
         setPreviewToken(res.verification_token_preview || null);
@@ -94,18 +123,18 @@ export const AdminAuthPage: React.FC<AdminAuthPageProps> = ({ lockedNormalUser =
         setStatusMsg(res.message || "Verification token sent. Verify your email to notify administrators.");
         setMode("verify");
       } else if (mode === "verify") {
-        const res = await api.post<any>("/api/admin/onboard/verify", { token: tokenInput.trim() });
+        const res = await api.post<any>("/api/admin/onboard/verify", { token: trimmedToken });
         setStatusMsg(res.message || "Email verified. Existing administrators have been notified to approve or cancel onboarding.");
         setPreviewToken(null);
         setMode("login");
       } else if (mode === "forgot") {
-        const res = await api.post<any>("/api/auth/forgot-password", { email: email.trim() });
+        const res = await api.post<any>("/api/auth/forgot-password", { email: trimmedEmail });
         setPreviewToken(res.reset_token_preview || null);
         if (res.reset_token_preview) setTokenInput(res.reset_token_preview);
         setStatusMsg(res.message);
         setMode("reset");
       } else if (mode === "reset") {
-        await api.post("/api/auth/reset-password", { token: tokenInput.trim(), new_password: password });
+        await api.post("/api/auth/reset-password", { token: trimmedToken, new_password: password });
         setStatusMsg("Password updated. You can now sign in to the Admin Console.");
         setPreviewToken(null);
         setPassword("");
@@ -119,8 +148,8 @@ export const AdminAuthPage: React.FC<AdminAuthPageProps> = ({ lockedNormalUser =
   };
 
   return (
-    <div className="konect-ambient-bg min-h-screen w-full text-[var(--text-primary)] flex flex-col">
-      <header className="relative z-10 mx-auto flex w-full max-w-5xl items-center justify-between px-6 py-5">
+    <div className="konect-ambient-bg flex h-full w-full flex-col scroll-y-touch safe-bottom text-[var(--text-primary)]">
+      <header className="safe-top relative z-10 mx-auto flex w-full max-w-5xl shrink-0 items-center justify-between px-4 sm:px-6 pb-4">
         <div className="flex items-center gap-3">
           <KonectLogo size="md" />
           <div>
@@ -139,7 +168,7 @@ export const AdminAuthPage: React.FC<AdminAuthPageProps> = ({ lockedNormalUser =
         </button>
       </header>
 
-      <main className="relative z-10 flex flex-1 items-center justify-center px-4 pb-12">
+      <main className="relative z-10 flex grow shrink-0 items-center justify-center px-4 pb-12 pt-2">
         {lockedNormalUser ? (
           <div className="w-full max-w-md rounded-3xl glass-panel p-7 sm:p-8 space-y-5 text-center border border-rose-500/30">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-500/15 border border-rose-500/30 text-accent-rose">
@@ -242,6 +271,7 @@ export const AdminAuthPage: React.FC<AdminAuthPageProps> = ({ lockedNormalUser =
                     <UserIcon className="absolute left-3.5 top-3 h-4 w-4 text-[var(--text-secondary)]" />
                     <input
                       required
+                      maxLength={120}
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder="Full Name"
@@ -298,10 +328,11 @@ export const AdminAuthPage: React.FC<AdminAuthPageProps> = ({ lockedNormalUser =
                     <input
                       required
                       type="password"
-                      minLength={8}
+                      minLength={mode === "login" ? 1 : 8}
+                      maxLength={128}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="At least 8 characters"
+                      placeholder={mode === "login" ? "Password" : "At least 8 characters"}
                       className="w-full rounded-xl glass-subtle py-2.5 pl-10 pr-3.5 text-sm outline-none focus:border-orange-400 transition"
                     />
                   </div>

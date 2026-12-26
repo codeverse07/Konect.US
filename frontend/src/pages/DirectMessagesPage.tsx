@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { MessageCircle, Search, UserPlus } from "lucide-react";
 import { AppShell } from "../components/layout/AppShell";
 import { ChatWorkspace } from "../components/chat/ChatWorkspace";
+import { useToast } from "../context/ToastContext";
 import { useWS } from "../context/WebSocketContext";
 import { api } from "../lib/api";
 import { RoomSummary, UserSummary } from "../lib/types";
@@ -15,6 +16,7 @@ function cleanPreview(text?: string | null): string {
 export const DirectMessagesPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { onlineUsers, subscribe } = useWS();
+  const { showToast } = useToast();
   const initialParamRoom = searchParams.get("room") || "";
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [activeRoomId, setActiveRoomId] = useState(initialParamRoom);
@@ -63,8 +65,12 @@ export const DirectMessagesPage: React.FC = () => {
   useEffect(() => {
     const t = window.setTimeout(async () => {
       if (query.trim().length >= 1) {
-        const res = await api.get<UserSummary[]>(`/api/users/search?q=${encodeURIComponent(query.trim())}`);
-        setSearchResults(res);
+        try {
+          const res = await api.get<UserSummary[]>(`/api/users/search?q=${encodeURIComponent(query.trim())}`);
+          setSearchResults(res);
+        } catch {
+          setSearchResults([]);
+        }
       } else {
         setSearchResults([]);
       }
@@ -73,13 +79,17 @@ export const DirectMessagesPage: React.FC = () => {
   }, [query]);
 
   const startDirect = async (peerId: string) => {
-    const room = await api.post<RoomSummary>("/api/messaging/direct", { peer_user_id: peerId });
-    setQuery("");
-    setSearchResults([]);
-    await loadRooms();
-    setActiveRoomId(room.id);
-    setSearchParams({ room: room.id });
-    setMobileShowChat(true);
+    try {
+      const room = await api.post<RoomSummary>("/api/messaging/direct", { peer_user_id: peerId });
+      setQuery("");
+      setSearchResults([]);
+      await loadRooms();
+      setActiveRoomId(room.id);
+      setSearchParams({ room: room.id });
+      setMobileShowChat(true);
+    } catch (err: any) {
+      showToast(err.message || "Could not start direct conversation.", "error");
+    }
   };
 
   const activeRoom = rooms.find((r) => r.id === activeRoomId);
@@ -143,7 +153,7 @@ export const DirectMessagesPage: React.FC = () => {
               Conversations
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-0.5">
+            <div className="flex-1 min-h-0 scroll-y-touch space-y-1.5 pr-0.5">
               {rooms.length === 0 ? (
                 <div className="rounded-2xl glass-subtle p-5 text-center text-xs text-[var(--text-secondary)]">
                   Search for someone above to start a direct conversation.

@@ -217,7 +217,7 @@ export const DashboardHome: React.FC = () => {
       {/* ================================================================ */}
       {/* DESKTOP HERO LANDING (Clean backdrop, NO K watermark!)           */}
       {/* ================================================================ */}
-      <div className="hidden md:flex relative h-full w-full flex-col items-center justify-center px-8 py-6 overflow-y-auto">
+      <div className="hidden md:flex relative h-full w-full flex-col items-center px-8 py-6 scroll-y-touch">
 
         {/* Pending Bridge invitations toast cards */}
         {invitations.length > 0 && (
@@ -248,7 +248,7 @@ export const DashboardHome: React.FC = () => {
         )}
 
         {/* Centered Hero Composition (slightly zoomed for premium desktop presence!) */}
-        <div className="relative z-10 w-full max-w-[880px] flex flex-col items-center text-center">
+        <div className="relative z-10 my-auto w-full max-w-[880px] flex flex-col items-center text-center">
           <h1 className="text-[52px] lg:text-[72px] font-bold tracking-[-0.038em] leading-[1.02] text-[var(--text-primary)]">
             What&apos;s on your
             <br />
@@ -346,10 +346,10 @@ export const DashboardHome: React.FC = () => {
           </div>
 
           {/* Interactive Glass Space Cards (Compact, tactile, ZERO chat clutter!) */}
-          <div className="mt-8 grid w-full grid-cols-3 gap-4 text-left">
+          <div className="mt-8 grid w-full grid-cols-3 gap-4 items-stretch text-left">
             <Link
               to="/sanctuary"
-              className="glass-card group rounded-[22px] p-5 flex flex-col justify-between gap-3.5"
+              className="glass-card group h-full rounded-[22px] p-5 flex flex-col justify-between gap-3.5"
             >
               <div className="flex items-center justify-between">
                 <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#ff7a85]/22 to-[#c084fc]/22 border border-[#e15a56]/20 text-accent-brand">
@@ -367,7 +367,7 @@ export const DashboardHome: React.FC = () => {
 
             <Link
               to="/bridge"
-              className="glass-card group rounded-[22px] p-5 flex flex-col justify-between gap-3.5"
+              className="glass-card group h-full rounded-[22px] p-5 flex flex-col justify-between gap-3.5"
             >
               <div className="flex items-center justify-between">
                 <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#a78bfa]/22 to-[#f472b6]/22 border border-[#8b5cf6]/20 text-accent-harmony">
@@ -391,7 +391,7 @@ export const DashboardHome: React.FC = () => {
 
             <Link
               to="/messages"
-              className="glass-card group rounded-[22px] p-5 flex flex-col justify-between gap-3.5"
+              className="glass-card group h-full rounded-[22px] p-5 flex flex-col justify-between gap-3.5"
             >
               <div className="flex items-center justify-between">
                 <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#f472b6]/22 to-[#ff9b7b]/22 border border-[#ec4899]/20 text-accent-rose">
@@ -445,7 +445,7 @@ export const DashboardHome: React.FC = () => {
       {/* ==================================================================== */}
       {/* MOBILE SCREEN 1 — Exact 3-Screen Reference Layout (Desktop Palette!) */}
       {/* ==================================================================== */}
-      <div className="relative flex md:hidden h-full w-full flex-col justify-between overflow-hidden mobile-home-aurora pt-5">
+      <div className="relative flex md:hidden h-full w-full flex-col justify-between scroll-y-touch safe-top mobile-home-aurora">
         {/* Soft Animated Faded Round Ball (pure transform/opacity GPU animation, dead-centered!) */}
         <div
           aria-hidden="true"
@@ -453,7 +453,7 @@ export const DashboardHome: React.FC = () => {
         />
 
         {/* Top Greeting Bar + Circular Glass Action Buttons */}
-        <div className="relative z-10 flex items-center justify-between px-5">
+        <div className="relative z-10 flex shrink-0 items-center justify-between px-5 pt-1">
           <div className="flex items-center gap-2.5 min-w-0">
             <KonectLogo size="md" roundedFull />
             <div className="min-w-0 leading-tight">
@@ -510,7 +510,7 @@ export const DashboardHome: React.FC = () => {
           </div>
 
           {/* Horizontal Swipeable Glassmorphism Cards (Exact Screen 1 Composition!) */}
-          <div className="flex gap-3 overflow-x-auto no-scrollbar px-5 pb-1">
+          <div className="flex gap-3 scroll-x-touch snap-x snap-mandatory no-scrollbar px-5 pb-1">
             {QUICK_PROMPTS.map((item) => {
               const Icon = item.icon;
               return (
@@ -518,7 +518,7 @@ export const DashboardHome: React.FC = () => {
                   key={item.label}
                   type="button"
                   onClick={() => requestNewConversation(item.text, "private")}
-                  className="glass-card shrink-0 w-[132px] h-[116px] rounded-[20px] p-3.5 text-left flex flex-col justify-between"
+                  className="glass-card snap-start shrink-0 w-[132px] h-[116px] rounded-[20px] p-3.5 text-left flex flex-col justify-between"
                 >
                   <div className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-[#ff7a85]/22 to-[#c084fc]/24 text-accent-brand">
                     <Icon className="h-3.5 w-3.5" />
@@ -532,7 +532,7 @@ export const DashboardHome: React.FC = () => {
             <button
               type="button"
               onClick={() => navigate("/bridge")}
-              className="glass-card shrink-0 w-[132px] h-[116px] rounded-[20px] p-3.5 text-left flex flex-col justify-between"
+              className="glass-card snap-start shrink-0 w-[132px] h-[116px] rounded-[20px] p-3.5 text-left flex flex-col justify-between"
             >
               <div className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-[#a78bfa]/24 to-[#f472b6]/22 text-accent-harmony">
                 <GitMerge className="h-3.5 w-3.5" />
@@ -547,7 +547,7 @@ export const DashboardHome: React.FC = () => {
         {/* Bottom Docked Glass Composer Tray (Exact Screen 1 Bottom Tray!) */}
         <form
           onSubmit={handleSubmit}
-          className="relative z-10 mx-2.5 mb-2.5 rounded-[28px] glass-surface-strong p-4 flex flex-col justify-between min-h-[164px] safe-bottom"
+          className="relative z-10 mx-2.5 mb-2.5 shrink-0 rounded-[28px] glass-surface-strong p-4 flex flex-col justify-between min-h-[156px] safe-bottom"
         >
           <textarea
             rows={2}
@@ -608,7 +608,7 @@ export const DashboardHome: React.FC = () => {
         >
           <aside
             onClick={(e) => e.stopPropagation()}
-            className="h-full w-72 max-w-[82vw] glass-modal p-5 flex flex-col justify-between"
+            className="h-full w-72 max-w-[82vw] scroll-y-touch glass-modal px-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] flex flex-col justify-between gap-6"
           >
             <div className="space-y-5">
               <div className="flex items-center justify-between">
@@ -682,7 +682,7 @@ export const DashboardHome: React.FC = () => {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-h-[70vh] overflow-y-auto rounded-t-[28px] glass-modal p-5 space-y-3 safe-bottom"
+            className="w-full max-h-[70dvh] scroll-y-touch rounded-t-[28px] glass-modal p-5 space-y-3 safe-bottom"
           >
             <div className="flex items-center justify-between">
               <span className="text-sm font-bold text-[var(--text-primary)]">Notifications</span>
@@ -725,7 +725,7 @@ export const DashboardHome: React.FC = () => {
           <form
             onClick={(e) => e.stopPropagation()}
             onSubmit={confirmCreateNamedSession}
-            className="w-full max-w-sm rounded-3xl glass-modal p-6 space-y-4"
+            className="w-full max-w-sm max-h-[calc(100dvh-2rem)] scroll-y-touch rounded-3xl glass-modal p-6 space-y-4"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
@@ -752,6 +752,7 @@ export const DashboardHome: React.FC = () => {
             <input
               autoFocus
               required
+              maxLength={200}
               value={chatName}
               onChange={(e) => setChatName(e.target.value)}
               placeholder={pendingVoiceLaunch ? "e.g., Evening wind-down" : "e.g., Talking through Tuesday"}

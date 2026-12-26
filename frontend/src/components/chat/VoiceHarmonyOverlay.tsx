@@ -119,7 +119,7 @@ export const VoiceHarmonyOverlay: React.FC<VoiceHarmonyOverlayProps> = ({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.2 }}
-      className="fixed inset-0 z-[80] flex flex-col justify-between mobile-chat-aura px-5 pt-8 pb-8 md:py-10 overflow-hidden"
+      className="fixed inset-0 z-[80] flex flex-col justify-between mobile-chat-aura px-5 pt-[max(1.75rem,env(safe-area-inset-top))] pb-[max(1.75rem,env(safe-area-inset-bottom))] md:py-10 scroll-y-touch"
     >
       {/* Top Bar: Language Pill | Centered "✕ Close chat" | Mute + Type Toggle */}
       <div className="relative flex items-center justify-between w-full max-w-2xl mx-auto gap-2">

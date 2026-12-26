@@ -178,7 +178,7 @@ export const PersonalityPage: React.FC = () => {
 
   return (
     <AppShell>
-      <div className="mx-auto max-w-4xl p-6 space-y-5">
+      <div className="mx-auto w-full max-w-4xl p-4 sm:p-6 space-y-5">
         {/* Header */}
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
@@ -307,13 +307,13 @@ export const PersonalityPage: React.FC = () => {
                       ) : null}
                     </div>
                   </div>
-                  <div className="grid sm:grid-cols-2 gap-4">
+                  <div className="grid sm:grid-cols-2 gap-3 sm:gap-4 items-stretch">
                     {profile.baseline.dimensions.map((d) => (
-                      <div key={d.key} className="rounded-xl glass-subtle p-3 space-y-1.5">
-                        <div className="flex justify-between text-[11px] font-medium">
-                          <span>{d.low_label} ({d.low_letter})</span>
-                          <span className="text-harmony-400 font-bold">{d.score}</span>
-                          <span>{d.high_label} ({d.high_letter})</span>
+                      <div key={d.key} className="flex h-full flex-col justify-between rounded-xl glass-subtle p-3.5 gap-2.5">
+                        <div className="flex items-start justify-between gap-2 text-[11px] font-medium leading-tight">
+                          <span className="min-w-0 text-left">{d.low_label} ({d.low_letter})</span>
+                          <span className="shrink-0 text-harmony-400 font-bold">{d.score}</span>
+                          <span className="min-w-0 text-right">{d.high_label} ({d.high_letter})</span>
                         </div>
                         <div className="h-2 w-full rounded-full bg-[var(--bg-elevated)] overflow-hidden">
                           <div
@@ -340,48 +340,48 @@ export const PersonalityPage: React.FC = () => {
                     <span className="text-[10px] text-harmony-400 font-semibold">Always overrides learned patterns</span>
                   </div>
                   <div className="grid sm:grid-cols-2 gap-4 text-xs">
-                    <div>
-                      <label className="mb-1 block text-[var(--text-secondary)]">Explanation Depth</label>
+                    <div className="space-y-1.5 min-w-0">
+                      <label className="block font-medium text-[var(--text-secondary)]">Explanation Depth</label>
                       <select
                         value={depth}
                         onChange={(e) => setDepth(e.target.value as any)}
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
+                        className="h-11 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 text-sm outline-none"
                       >
                         <option value="concise">Concise &amp; crisp</option>
                         <option value="balanced">Balanced</option>
                         <option value="detailed">Detailed &amp; nuanced</option>
                       </select>
                     </div>
-                    <div>
-                      <label className="mb-1 block text-[var(--text-secondary)]">Preferred Tone</label>
+                    <div className="space-y-1.5 min-w-0">
+                      <label className="block font-medium text-[var(--text-secondary)]">Preferred Tone</label>
                       <select
                         value={tone}
                         onChange={(e) => setTone(e.target.value as any)}
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
+                        className="h-11 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 text-sm outline-none"
                       >
                         <option value="warm_empathetic">Warm &amp; empathetic</option>
                         <option value="balanced">Balanced &amp; neutral</option>
                         <option value="direct_analytical">Direct &amp; analytical</option>
                       </select>
                     </div>
-                    <div>
-                      <label className="mb-1 block text-[var(--text-secondary)]">Structure</label>
+                    <div className="space-y-1.5 min-w-0">
+                      <label className="block font-medium text-[var(--text-secondary)]">Structure</label>
                       <select
                         value={structure}
                         onChange={(e) => setStructure(e.target.value as any)}
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
+                        className="h-11 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 text-sm outline-none"
                       >
                         <option value="flexible">Flexible &amp; conversational</option>
                         <option value="balanced">Balanced</option>
                         <option value="structured">Structured bullets / steps</option>
                       </select>
                     </div>
-                    <div>
-                      <label className="mb-1 block text-[var(--text-secondary)]">Reasoning Style</label>
+                    <div className="space-y-1.5 min-w-0">
+                      <label className="block font-medium text-[var(--text-secondary)]">Reasoning Style</label>
                       <select
                         value={reasoning}
                         onChange={(e) => setReasoning(e.target.value as any)}
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
+                        className="h-11 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 text-sm outline-none"
                       >
                         <option value="examples">Concrete examples</option>
                         <option value="balanced">Balanced</option>
@@ -389,15 +389,15 @@ export const PersonalityPage: React.FC = () => {
                       </select>
                     </div>
                   </div>
-                  <div className="text-xs">
-                    <label className="mb-1 block text-[var(--text-secondary)]">
+                  <div className="space-y-1.5 text-xs">
+                    <label className="block font-medium text-[var(--text-secondary)]">
                       Personal values (comma-separated, optional — user-confirmed only)
                     </label>
                     <input
                       value={valuesInput}
                       onChange={(e) => setValuesInput(e.target.value)}
                       placeholder="e.g., honesty, calm communication, autonomy, fairness"
-                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
+                      className="h-11 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 text-sm outline-none"
                     />
                   </div>
                   <button
@@ -441,19 +441,20 @@ export const PersonalityPage: React.FC = () => {
                       <div className="text-xs font-medium">
                         {idx + 1}. {q.text}
                       </div>
-                      <div className="grid grid-cols-5 gap-1.5">
+                      <div className="grid grid-cols-5 gap-1.5 items-stretch">
                         {assessment.scale.map((opt) => (
                           <button
                             type="button"
                             key={opt.value}
                             onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: opt.value }))}
-                            className={`rounded-lg py-1.5 px-1 text-[10px] font-medium border transition ${
+                            className={`flex h-full min-w-0 flex-col items-center justify-center rounded-lg py-2 px-1 text-center text-[10px] leading-tight font-medium border transition ${
                               answers[q.id] === opt.value
                                 ? "border-harmony-400 bg-harmony-500/20 text-harmony-300"
                                 : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             }`}
                           >
-                            {opt.value} · {opt.label.split(" ")[0]}
+                            <span className="font-bold">{opt.value}</span>
+                            <span className="truncate w-full">{opt.label.split(" ")[0]}</span>
                           </button>
                         ))}
                       </div>
@@ -504,9 +505,9 @@ export const PersonalityPage: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="grid sm:grid-cols-2 gap-3">
+                <div className="grid sm:grid-cols-2 gap-3 items-stretch">
                   {profile.inferred_behavioral_patterns.map((p) => (
-                    <div key={p.key} className="rounded-2xl glass-panel p-4 space-y-2.5">
+                    <div key={p.key} className="flex h-full flex-col justify-between rounded-2xl glass-panel p-4 gap-2.5">
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-semibold capitalize">{p.key.replace(/_/g, " ")}</span>
                         {p.locked_by_user ? (
@@ -552,7 +553,7 @@ export const PersonalityPage: React.FC = () => {
                   {profile.history.length === 0 ? (
                     <p className="text-xs text-[var(--text-secondary)]">No score updates recorded yet.</p>
                   ) : (
-                    <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
+                    <div className="space-y-2 max-h-96 scroll-y-touch pr-1">
                       {profile.history.map((h) => (
                         <div key={h.id} className="rounded-xl glass-subtle p-2.5 text-[11px] space-y-0.5">
                           <div className="flex justify-between font-semibold">
@@ -575,7 +576,7 @@ export const PersonalityPage: React.FC = () => {
                       No behavioural observations yet. Grant learning consent and chat to see signals logged here.
                     </p>
                   ) : (
-                    <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
+                    <div className="space-y-2 max-h-96 scroll-y-touch pr-1">
                       {observations.map((o) => (
                         <div key={o.id} className="rounded-xl glass-subtle p-2.5 text-[11px] space-y-0.5">
                           <div className="flex justify-between font-semibold">

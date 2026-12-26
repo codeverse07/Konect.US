@@ -277,8 +277,8 @@ def override_inferred(
             new_score=payload.new_score,
             reason=payload.reason,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Please choose a valid preference setting.")
     db.commit()
     db.refresh(prof)
     return _serialize_profile(prof, db)

@@ -142,15 +142,23 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const toggleFreezeRoom = async (s: any) => {
-    await api.patch(`/api/admin/rooms/${s.room_id}/freeze`, { is_frozen_for_safety: !s.is_frozen_for_safety });
-    showToast(`Room ${s.is_frozen_for_safety ? "unfrozen" : "frozen for safety"}`);
-    loadAll();
+    try {
+      await api.patch(`/api/admin/rooms/${s.room_id}/freeze`, { is_frozen_for_safety: !s.is_frozen_for_safety });
+      showToast(`Room ${s.is_frozen_for_safety ? "unfrozen" : "frozen for safety"}`);
+      loadAll();
+    } catch (err: any) {
+      showToast(err.message || "Could not update room status.", "error");
+    }
   };
 
   const resolveReport = async (repId: string, status: string) => {
-    await api.patch(`/api/admin/safety-reports/${repId}`, { status, resolution_notes: "Reviewed by admin" });
-    showToast(`Report marked ${status}`);
-    loadAll();
+    try {
+      await api.patch(`/api/admin/safety-reports/${repId}`, { status, resolution_notes: "Reviewed by admin" });
+      showToast(`Report marked ${status}`);
+      loadAll();
+    } catch (err: any) {
+      showToast(err.message || "Could not update report status.", "error");
+    }
   };
 
   const requestResetToken = async () => {
@@ -190,7 +198,7 @@ export const AdminDashboardPage: React.FC = () => {
   const pendingApprovalCount = invites.filter((i) => i.status === "pending_approval").length;
 
   return (
-    <div className="konect-ambient-bg min-h-screen w-full text-[var(--text-primary)] p-3 sm:p-5">
+    <div className="konect-ambient-bg h-full w-full scroll-y-touch text-[var(--text-primary)] px-3 sm:px-5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]">
       <div className="relative z-10 mx-auto max-w-6xl space-y-5">
         {/* Isolated Admin Header Bar */}
         <header className="flex flex-wrap items-center justify-between gap-3 rounded-[28px] glass-panel px-5 py-4">
@@ -386,7 +394,7 @@ export const AdminDashboardPage: React.FC = () => {
                             : "glass-pill text-[var(--text-secondary)]"
                         }`}
                       >
-                        {inv.status.replace("_", " ")}
+                        {inv.status.replace(/_/g, " ")}
                       </span>
                       {(inv.status === "pending_approval" || inv.status === "pending_registration" || inv.status === "pending_verification") && (
                         <>

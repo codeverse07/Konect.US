@@ -151,20 +151,81 @@ export const AuthPage: React.FC = () => {
     setError(null);
     setNeedsVerify(false);
     setStatusMsg(null);
+
+    const trimmedEmail = email.trim();
+    const trimmedUsername = username.trim();
+    const trimmedDisplayName = displayName.trim();
+    const trimmedToken = tokenInput.trim();
+
+    if (mode === "register") {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+        setError("Please enter a valid email address.");
+        return;
+      }
+      if (trimmedUsername.length < 3) {
+        setError("Username must be at least 3 characters.");
+        return;
+      }
+      if (trimmedUsername.length > 40) {
+        setError("Username must be at most 40 characters.");
+        return;
+      }
+      if (!/^[a-zA-Z0-9_.-]+$/.test(trimmedUsername)) {
+        setError("Username can only contain letters, numbers, dots (.), hyphens (-), and underscores (_).");
+        return;
+      }
+      if (!trimmedDisplayName) {
+        setError("Please enter your name.");
+        return;
+      }
+      if (password.length < 8) {
+        setError("Password must be at least 8 characters.");
+        return;
+      }
+    } else if (mode === "login") {
+      if (trimmedEmail.length < 2) {
+        setError("Please enter your email or username.");
+        return;
+      }
+      if (!password) {
+        setError("Please enter your password.");
+        return;
+      }
+    } else if (mode === "forgot") {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+        setError("Please enter a valid email address.");
+        return;
+      }
+    } else if (mode === "verify") {
+      if (trimmedToken.length < 8) {
+        setError("Please enter a valid verification token (at least 8 characters).");
+        return;
+      }
+    } else if (mode === "reset") {
+      if (trimmedToken.length < 8) {
+        setError("Please enter a valid reset token (at least 8 characters).");
+        return;
+      }
+      if (password.length < 8) {
+        setError("New password must be at least 8 characters.");
+        return;
+      }
+    }
+
     setBusy(true);
     try {
       if (mode === "login") {
         const res = await api.post<any>("/api/auth/login", {
-          email_or_username: email.trim(),
+          email_or_username: trimmedEmail,
           password,
         });
-        if (rememberMe) localStorage.setItem("konect_last_email", email.trim());
+        if (rememberMe) localStorage.setItem("konect_last_email", trimmedEmail);
         await loginWithToken(res.access_token);
       } else if (mode === "register") {
         const res = await api.post<any>("/api/auth/register", {
-          email: email.trim(),
-          username: username.trim(),
-          display_name: displayName.trim(),
+          email: trimmedEmail,
+          username: trimmedUsername,
+          display_name: trimmedDisplayName,
           password,
         });
         setPreviewToken(res.verification_token_preview || null);
@@ -172,18 +233,18 @@ export const AuthPage: React.FC = () => {
         setStatusMsg(res.message);
         setMode("verify");
       } else if (mode === "verify") {
-        await api.post("/api/auth/verify-email", { token: tokenInput.trim() });
+        await api.post("/api/auth/verify-email", { token: trimmedToken });
         setStatusMsg("Your email is verified. Sign in below to continue.");
         setPreviewToken(null);
         setMode("login");
       } else if (mode === "forgot") {
-        const res = await api.post<any>("/api/auth/forgot-password", { email: email.trim() });
+        const res = await api.post<any>("/api/auth/forgot-password", { email: trimmedEmail });
         setPreviewToken(res.reset_token_preview || null);
         if (res.reset_token_preview) setTokenInput(res.reset_token_preview);
         setStatusMsg(res.message);
         setMode("reset");
       } else if (mode === "reset") {
-        await api.post("/api/auth/reset-password", { token: tokenInput.trim(), new_password: password });
+        await api.post("/api/auth/reset-password", { token: trimmedToken, new_password: password });
         setStatusMsg("Password updated. You can now sign in.");
         setPreviewToken(null);
         setPassword("");
@@ -221,7 +282,7 @@ export const AuthPage: React.FC = () => {
 
   return (
     <div
-      className="relative flex min-h-[100dvh] w-full flex-col justify-between overflow-x-hidden overflow-y-auto text-[var(--text-primary)]"
+      className="relative flex h-full w-full flex-col scroll-y-touch safe-bottom text-[var(--text-primary)]"
       style={{
         background: isDark
           ? "linear-gradient(135deg, #09070f 0%, #160d24 52%, #220e1e 100%)"
@@ -312,21 +373,21 @@ export const AuthPage: React.FC = () => {
       </div>
 
       {/* Minimal Top Bar (Logo Left + Theme/Auth Buttons Right — NO extra nav links!) */}
-      <header className="relative z-20 mx-auto flex w-full max-w-[1320px] items-center justify-between px-5 sm:px-8 pt-5 pb-3">
+      <header className="safe-top relative z-20 mx-auto flex w-full max-w-[1320px] shrink-0 items-center justify-between gap-2 px-4 sm:px-8 pb-3">
         <button
           type="button"
           onClick={() => chooseIntent("login")}
-          className="flex items-center gap-2.5"
+          className="flex items-center gap-2.5 shrink-0"
         >
           <KonectLogo size="md" roundedFull />
           <span className="text-[19px] font-bold tracking-tight text-[var(--text-primary)]">Konect.US</span>
         </button>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={toggleTheme}
-            className="flex h-9 w-9 items-center justify-center rounded-full glass-pill text-[var(--text-primary)]"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full glass-pill text-[var(--text-primary)]"
             title="Switch light / dark theme"
           >
             {isDark ? <Sun className="h-4 w-4 text-amber-300" /> : <Moon className="h-4 w-4" />}
@@ -334,14 +395,14 @@ export const AuthPage: React.FC = () => {
           <button
             type="button"
             onClick={() => chooseIntent("login")}
-            className="rounded-full glass-pill px-4 py-2 text-[12.5px] font-semibold"
+            className="shrink-0 whitespace-nowrap rounded-full glass-pill px-4 py-2 text-[12.5px] font-semibold"
           >
             Sign In
           </button>
           <button
             type="button"
             onClick={() => chooseIntent("register", "bridge")}
-            className="hidden sm:inline-flex items-center gap-1.5 rounded-full harmony-cta-gradient px-5 py-2 text-[12.5px] font-semibold"
+            className="hidden sm:inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full harmony-cta-gradient px-5 py-2 text-[12.5px] font-semibold"
           >
             Get Started <ArrowRight className="h-3.5 w-3.5" />
           </button>
@@ -349,9 +410,9 @@ export const AuthPage: React.FC = () => {
       </header>
 
       {/* Main Split Hero + Glass Auth Card */}
-      <main className="relative z-10 mx-auto grid w-full max-w-[1320px] flex-1 items-center gap-10 px-5 sm:px-8 py-6 lg:grid-cols-12 lg:gap-8">
+      <main className="relative z-10 mx-auto grid w-full max-w-[1320px] grow shrink-0 items-center gap-8 sm:gap-10 px-4 sm:px-8 py-6 lg:grid-cols-12 lg:gap-8">
         {/* Left Storytelling Column */}
-        <div className="lg:col-span-7 space-y-6">
+        <div className="lg:col-span-7 min-w-0 space-y-6">
           <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} className="space-y-5">
             <div className="inline-flex items-center gap-2 rounded-full glass-pill px-3.5 py-1.5 text-[10.5px] font-bold uppercase tracking-[0.12em] text-[var(--text-secondary)]">
               <span className="h-2 w-2 rounded-full bg-gradient-to-r from-[#ff7a6b] to-[#a855f7]" />
@@ -484,7 +545,7 @@ export const AuthPage: React.FC = () => {
         </div>
 
         {/* Right Floating Frosted Glass Auth Card */}
-        <div id="auth-card" className="lg:col-span-5 flex justify-center lg:justify-end">
+        <div id="auth-card" className="lg:col-span-5 min-w-0 flex justify-center lg:justify-end">
           <motion.div
             initial={{ opacity: 0, y: 18, scale: 0.985 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -557,6 +618,7 @@ export const AuthPage: React.FC = () => {
                   <Mail className="absolute left-3.5 top-3.5 h-4 w-4 text-[var(--text-muted)]" />
                   <input
                     required
+                    type={mode === "login" ? "text" : "email"}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder={mode === "login" ? "Email or Username" : "Email Address"}
@@ -569,19 +631,24 @@ export const AuthPage: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input
                     required
+                    minLength={3}
+                    maxLength={40}
+                    pattern="[a-zA-Z0-9_.\-]+"
+                    title="3 to 40 characters: letters, numbers, dots (.), hyphens (-), or underscores (_)"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder="Username"
-                    className="w-full rounded-2xl glass-subtle px-3.5 py-2.5 text-[13.5px] outline-none focus:ring-2 focus:ring-[#db4c8a]/35 transition"
+                    className="h-[46px] w-full rounded-2xl glass-subtle px-3.5 text-[13.5px] outline-none focus:ring-2 focus:ring-[#db4c8a]/35 transition"
                   />
                   <div className="relative">
-                    <UserIcon className="absolute left-3 top-3 h-4 w-4 text-[var(--text-muted)]" />
+                    <UserIcon className="absolute left-3.5 top-3.5 h-4 w-4 text-[var(--text-muted)]" />
                     <input
                       required
+                      maxLength={120}
                       value={displayName}
                       onChange={(e) => setDisplayName(e.target.value)}
                       placeholder="Your name"
-                      className="w-full rounded-2xl glass-subtle py-2.5 pl-9 pr-3 text-[13.5px] outline-none focus:ring-2 focus:ring-[#db4c8a]/35 transition"
+                      className="h-[46px] w-full rounded-2xl glass-subtle pl-10 pr-3.5 text-[13.5px] outline-none focus:ring-2 focus:ring-[#db4c8a]/35 transition"
                     />
                   </div>
                 </div>
@@ -606,7 +673,8 @@ export const AuthPage: React.FC = () => {
                   <input
                     required
                     type={showPassword ? "text" : "password"}
-                    minLength={8}
+                    minLength={mode === "login" ? 1 : 8}
+                    maxLength={128}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={mode === "reset" ? "New Password" : "Password"}
@@ -724,7 +792,7 @@ export const AuthPage: React.FC = () => {
       </main>
 
       {/* Minimal Bottom Footer Bar */}
-      <footer className="relative z-10 mx-auto flex w-full max-w-[1320px] flex-wrap items-center justify-between gap-3 px-5 sm:px-8 pb-5 pt-2 text-[11.5px] text-[var(--text-secondary)]">
+      <footer className="relative z-10 mx-auto flex w-full max-w-[1320px] shrink-0 flex-wrap items-center justify-between gap-3 px-4 sm:px-8 pb-5 pt-2 text-[11.5px] text-[var(--text-secondary)]">
         <div className="inline-flex items-center gap-2 font-medium">
           <ShieldCheck className="h-4 w-4 text-[var(--text-primary)]" />
           <span>Your privacy. Our priority.</span>

@@ -22,7 +22,7 @@ const AppRoutes: React.FC = () => {
 
   if (loading) {
     return (
-      <div className="konect-ambient-bg flex h-screen items-center justify-center text-sm text-[var(--text-secondary)]">
+      <div className="konect-ambient-bg flex h-[100dvh] items-center justify-center text-sm text-[var(--text-secondary)]">
         Loading Konect.US...
       </div>
     );

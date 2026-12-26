@@ -108,8 +108,12 @@ export const AppShell: React.FC<AppShellProps> = ({
   const unreadNotifs = notifications.filter((n) => !n.is_read).length;
 
   const markAllRead = async () => {
-    await api.post("/api/notifications/read-all");
-    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    try {
+      await api.post("/api/notifications/read-all");
+      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    } catch (err: any) {
+      showToast(err.message || "Could not mark notifications read.", "error");
+    }
   };
 
   const primaryNav = user?.is_admin
@@ -272,7 +276,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       <div className="relative z-10 flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
         {/* Minimal iOS-style Mobile Top Bar */}
         {!mobileFullScreenChat && !hideMobileHeader && (
-          <header className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-white/65 dark:bg-[#14121a]/75 backdrop-blur-md px-4 md:hidden">
+          <header className="safe-top-header flex min-h-[3rem] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-white/65 dark:bg-[#14121a]/75 backdrop-blur-md px-4 py-1.5 md:hidden">
             <Link to="/" className="flex items-center gap-2">
               <KonectLogo size="sm" />
               <span className="text-[14px] font-semibold tracking-tight">Konect.US</span>
@@ -302,7 +306,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           <main
             className={`relative flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden ${
               transparentStage ? "" : "md:rounded-[22px] md:glass-panel"
-            } ${mobileFullScreenChat || hideMobileHeader ? "" : "pb-[68px] md:pb-0"}`}
+            } ${mobileFullScreenChat || hideMobileHeader ? "" : "pb-[calc(64px+env(safe-area-inset-bottom))] md:pb-0"}`}
           >
             {rightPanel && (
               <div className="hidden md:flex absolute top-3.5 right-4 z-20">
@@ -318,13 +322,13 @@ export const AppShell: React.FC<AppShellProps> = ({
                 </button>
               </div>
             )}
-            <div className={`flex-1 min-h-0 flex flex-col ${noScroll ? "overflow-hidden" : "overflow-y-auto overscroll-contain"}`}>
+            <div className={`flex-1 min-h-0 flex flex-col ${noScroll ? "overflow-hidden" : "scroll-y-touch"}`}>
               {children}
             </div>
           </main>
 
           {rightPanel && rightOpen && (
-            <aside className="hidden w-76 xl:w-80 shrink-0 overflow-y-auto rounded-[22px] glass-panel p-4 xl:block">
+            <aside className="hidden w-76 xl:w-80 shrink-0 scroll-y-touch rounded-[22px] glass-panel p-4 xl:block">
               {rightPanel}
             </aside>
           )}
@@ -365,7 +369,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto space-y-2 pr-0.5">
+            <div className="flex-1 scroll-y-touch space-y-2 pr-0.5">
               {notifications.length === 0 ? (
                 <p className="py-8 text-center text-xs text-[var(--text-muted)]">All caught up</p>
               ) : (
@@ -401,7 +405,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         >
           <aside
             onClick={(e) => e.stopPropagation()}
-            className="h-full w-80 max-w-[90vw] overflow-y-auto glass-modal p-4"
+            className="h-full w-80 max-w-[90vw] scroll-y-touch safe-top safe-bottom glass-modal p-4"
           >
             <div className="mb-3 flex items-center justify-between">
               <span className="text-sm font-semibold">{rightPanelTitle}</span>
@@ -416,7 +420,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Pure iOS-style Translucent Bottom Tab Bar (Mobile only) */}
       {!mobileFullScreenChat && !hideMobileHeader && (
-        <nav className="fixed bottom-0 left-0 right-0 z-30 flex items-center justify-around border-t border-[var(--border-subtle)] bg-white/78 dark:bg-[#14101d]/82 backdrop-blur-xl px-2 pt-1.5 safe-bottom md:hidden">
+        <nav className="fixed bottom-0 left-0 right-0 z-30 flex items-center justify-around border-t border-[var(--border-subtle)] bg-white/78 dark:bg-[#14101d]/82 backdrop-blur-xl px-1.5 sm:px-2 pt-1.5 safe-bottom md:hidden">
           {primaryNav.map((item) => {
             const Icon = item.icon;
             const active = isActive(item.to);
@@ -424,14 +428,14 @@ export const AppShell: React.FC<AppShellProps> = ({
               <Link
                 key={item.to}
                 to={item.to}
-                className={`relative flex flex-col items-center gap-0.5 rounded-xl px-3 py-1 text-[10px] font-medium transition ${
+                className={`relative flex flex-col items-center gap-0.5 rounded-xl px-2 sm:px-3 py-1 text-[10px] font-medium transition ${
                   active ? "text-[#141418] dark:text-white font-semibold" : "text-[#71717a] dark:text-[#a1a1aa]"
                 }`}
               >
                 <Icon className="h-[21px] w-[21px]" strokeWidth={active ? 2.2 : 1.7} />
                 <span>{item.label}</span>
                 {item.badge ? (
-                  <span className="absolute top-0 right-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#e15a56] px-1 text-[9px] font-bold text-white">
+                  <span className="absolute top-0 right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#e15a56] px-1 text-[9px] font-bold text-white">
                     {item.badge}
                   </span>
                 ) : null}
@@ -440,7 +444,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           })}
           <Link
             to="/settings"
-            className={`flex flex-col items-center gap-0.5 rounded-xl px-3 py-1 text-[10px] font-medium ${
+            className={`flex flex-col items-center gap-0.5 rounded-xl px-2 sm:px-3 py-1 text-[10px] font-medium ${
               isActive("/settings") ? "text-[#141418] dark:text-white font-semibold" : "text-[#71717a] dark:text-[#a1a1aa]"
             }`}
           >
