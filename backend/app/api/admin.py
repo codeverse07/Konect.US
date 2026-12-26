@@ -4,10 +4,17 @@ from typing import Optional
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.ai_harmony.providers import provider_router
-from app.api.deps import check_rate_limit, get_current_user
+from app.api.auth import purge_expired_pending_registrations
+from app.api.deps import (
+    check_login_lockout,
+    check_login_rate_limit,
+    check_register_rate_limit,
+    get_current_user,
+)
 from app.core.audit import record_audit
 from app.core.config import get_settings
 from app.core.database import get_db
@@ -16,12 +23,20 @@ from app.core.mailer import (
     render_transactional_html,
     send_transactional_email_detailed,
 )
-from app.core.security import create_access_token, generate_secure_token, hash_password, hash_token, verify_password
+from app.core.security import (
+    create_access_token,
+    dummy_verify_password,
+    generate_secure_token,
+    hash_password,
+    hash_token,
+    login_lockout,
+    verify_password,
+)
 from app.core.websocket import ws_manager
 from app.models.bridge import BridgeSession
 from app.models.harmony import AIIntervention, AuditLog, Notification, SafetyReport
 from app.models.messaging import Message, Room, RoomParticipant
-from app.models.user import AdminInvite, AuthToken, Profile, User, UserPreference
+from app.models.user import AdminInvite, AuthToken, PendingRegistration, Profile, User, UserPreference
 from app.schemas.auth import TokenResponse
 
 router = APIRouter(prefix="/api/admin", tags=["Admin Monitoring"])
@@ -52,6 +67,7 @@ class AdminOnboardRegister(BaseModel):
     email: EmailStr
     name: str = Field(..., min_length=1, max_length=120)
     password: str = Field(..., min_length=8, max_length=128)
+    website_url: Optional[str] = Field(None, max_length=255)  # Honeypot trap for bots
 
 
 class AdminOnboardVerify(BaseModel):
@@ -78,10 +94,30 @@ def admin_login(payload: AdminLoginRequest, request: Request, db: Session = Depe
     Strict Administrator Portal login: accepts ONLY Email + Password (no username)
     and strictly locks out standard non-admin users even with valid credentials.
     """
-    check_rate_limit(request)
+    check_login_rate_limit(request)
     email = payload.email.lower().strip()
+    lock_key = check_login_lockout("admin", email)
+
     user = db.query(User).filter(User.email == email, User.is_deleted.is_(False)).first()
-    if not user or not verify_password(payload.password, user.password_hash):
+    if not user:
+        pending = (
+            db.query(PendingRegistration)
+            .filter(PendingRegistration.email == email, PendingRegistration.is_admin_candidate.is_(True))
+            .first()
+        )
+        now = datetime.now(timezone.utc)
+        if pending:
+            exp = pending.expires_at.replace(tzinfo=timezone.utc) if pending.expires_at.tzinfo is None else pending.expires_at
+            if exp >= now and verify_password(payload.password, pending.password_hash):
+                login_lockout.record_success(lock_key)
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Please verify your email token first before admin approval.",
+                )
+        else:
+            dummy_verify_password(payload.password)
+
+        locked, retry_after = login_lockout.record_failure(lock_key)
         record_audit(
             db,
             action="admin_login_failed",
@@ -91,6 +127,31 @@ def admin_login(payload: AdminLoginRequest, request: Request, db: Session = Depe
             ip_address=request.client.host if request.client else "",
         )
         db.commit()
+        if locked:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many failed sign-in attempts. Please wait a few minutes and try again.",
+                headers={"Retry-After": str(retry_after)},
+            )
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Wrong credentials.")
+
+    if not verify_password(payload.password, user.password_hash):
+        locked, retry_after = login_lockout.record_failure(lock_key)
+        record_audit(
+            db,
+            action="admin_login_failed",
+            target_type="user",
+            target_id=email,
+            outcome="denied",
+            ip_address=request.client.host if request.client else "",
+        )
+        db.commit()
+        if locked:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many failed sign-in attempts. Please wait a few minutes and try again.",
+                headers={"Retry-After": str(retry_after)},
+            )
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Wrong credentials.")
 
     if not user.is_admin:
@@ -100,6 +161,7 @@ def admin_login(payload: AdminLoginRequest, request: Request, db: Session = Depe
             .first()
         )
         if pending_adm:
+            login_lockout.record_success(lock_key)
             detail_msg = (
                 "Please verify your email token first before admin approval."
                 if pending_adm.status == "pending_verification" or not user.is_verified
@@ -107,6 +169,7 @@ def admin_login(payload: AdminLoginRequest, request: Request, db: Session = Depe
             )
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail_msg)
 
+        login_lockout.record_failure(lock_key)
         record_audit(
             db,
             action="admin_login_denied_normal_user",
@@ -127,6 +190,7 @@ def admin_login(payload: AdminLoginRequest, request: Request, db: Session = Depe
     if not user.is_verified:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Email verification required before signing in.")
 
+    login_lockout.record_success(lock_key)
     user.last_seen_at = datetime.now(timezone.utc)
     token = create_access_token(subject=user.id, token_version=user.token_version)
     record_audit(
@@ -151,8 +215,16 @@ def admin_login(payload: AdminLoginRequest, request: Request, db: Session = Depe
 
 @router.get("/overview")
 async def admin_overview(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
-    total_users = db.query(User).filter(User.is_deleted.is_(False), User.is_admin.is_(False)).count()
-    total_admins = db.query(User).filter(User.is_deleted.is_(False), User.is_admin.is_(True)).count()
+    total_users = (
+        db.query(User)
+        .filter(User.is_deleted.is_(False), User.is_admin.is_(False), User.is_verified.is_(True))
+        .count()
+    )
+    total_admins = (
+        db.query(User)
+        .filter(User.is_deleted.is_(False), User.is_admin.is_(True), User.is_verified.is_(True))
+        .count()
+    )
     online_count = len(ws_manager.get_online_user_ids())
 
     total_rooms = db.query(Room).count()
@@ -204,7 +276,13 @@ async def admin_overview(admin: User = Depends(require_admin), db: Session = Dep
 
 @router.get("/users")
 def admin_list_users(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
-    users = db.query(User).filter(User.is_deleted.is_(False)).order_by(User.created_at.desc()).limit(100).all()
+    users = (
+        db.query(User)
+        .filter(User.is_deleted.is_(False), User.is_verified.is_(True))
+        .order_by(User.created_at.desc())
+        .limit(100)
+        .all()
+    )
     out = []
     for u in users:
         prof = db.query(Profile).filter(Profile.user_id == u.id).first()
@@ -303,13 +381,28 @@ def _check_admin_cooldown(db: Session, email: str) -> None:
 
 
 @router.post("/onboard/register", status_code=status.HTTP_201_CREATED)
-def admin_onboard_register(payload: AdminOnboardRegister, db: Session = Depends(get_db)):
+def admin_onboard_register(payload: AdminOnboardRegister, request: Request, db: Session = Depends(get_db)):
     """
-    Admin-end candidate account creation: collects ONLY email, name, and password (no username).
-    Account remains inactive/non-admin until email token is verified AND an existing admin approves.
+    Admin-end candidate registration: stages ONLY in pending_registrations until email token is verified.
+    No User/Profile/Preference/AdminInvite row is created for unverified spam submissions.
     """
     email = payload.email.lower().strip()
     name = payload.name.strip()
+    check_register_rate_limit(request, email)
+
+    # Silent honeypot rejection for bots (zero DB writes, zero email quota spent)
+    if (payload.website_url or "").strip():
+        logger.info("Blocked bot admin onboarding attempt via honeypot field.")
+        return {
+            "invite_id": str(uuid.uuid4()),
+            "email": email,
+            "name": name,
+            "status": "pending_verification",
+            "verification_token_preview": None,
+            "message": "Verification token sent. Verify your email to notify administrators for approval.",
+        }
+
+    purge_expired_pending_registrations(db)
 
     if email == settings.ROOT_ADMIN_EMAIL.lower().strip():
         raise HTTPException(status_code=403, detail="Root administrator email cannot be re-registered.")
@@ -325,54 +418,47 @@ def admin_onboard_register(payload: AdminOnboardRegister, db: Session = Depends(
             detail="Please use another email. This email is already registered as a user account.",
         )
 
-    hidden_slug = f"adm_{uuid.uuid4().hex[:10]}"
-    candidate = User(
-        email=email,
-        username=hidden_slug,
-        password_hash=hash_password(payload.password),
-        is_active=False,
-        is_verified=False,
-        is_admin=False,
-        is_root_admin=False,
-        onboarding_completed=True,
-    )
-    db.add(candidate)
-    db.flush()
-    db.add(Profile(user_id=candidate.id, display_name=name))
-    db.add(UserPreference(user_id=candidate.id, theme="dark"))
-
-    inv = (
-        db.query(AdminInvite)
-        .filter(AdminInvite.email == email, AdminInvite.status == "pending_registration")
-        .first()
-    )
-    if inv:
-        inv.candidate_name = name
-        inv.candidate_user_id = candidate.id
-        inv.status = "pending_verification"
-    else:
-        inv = AdminInvite(
-            email=email,
-            candidate_name=name,
-            candidate_user_id=candidate.id,
-            status="pending_verification",
-        )
-        db.add(inv)
-        db.flush()
-
     current_settings = get_settings()
+    now = datetime.now(timezone.utc)
     raw_token = generate_secure_token()
     token_hash = hash_token(raw_token)
-    db.add(
-        AuthToken(
-            user_id=candidate.id,
-            token_type="email_verify",
+    pw_hash = hash_password(payload.password)
+    expires_at = now + timedelta(hours=current_settings.PENDING_REGISTRATION_EXPIRE_HOURS)
+
+    existing_pending = db.query(PendingRegistration).filter(PendingRegistration.email == email).first()
+    if existing_pending:
+        existing_pending.username = None
+        existing_pending.display_name = name
+        existing_pending.password_hash = pw_hash
+        existing_pending.is_admin_candidate = True
+        existing_pending.token_hash = token_hash
+        existing_pending.expires_at = expires_at
+        pending = existing_pending
+    else:
+        pending = PendingRegistration(
+            email=email,
+            username=None,
+            display_name=name,
+            password_hash=pw_hash,
+            is_admin_candidate=True,
             token_hash=token_hash,
-            expires_at=datetime.now(timezone.utc) + timedelta(hours=24),
+            expires_at=expires_at,
         )
+        db.add(pending)
+
+    try:
+        db.commit()
+        db.refresh(pending)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="An onboarding request for this email is already in progress.")
+
+    existing_inv = (
+        db.query(AdminInvite)
+        .filter(AdminInvite.email == email, AdminInvite.status.in_(["pending_registration", "pending_verification"]))
+        .first()
     )
-    record_audit(db, action="admin_onboard_registered", target_type="admin_invite", target_id=email)
-    db.commit()
+    invite_id = existing_inv.id if existing_inv else pending.id
 
     verify_url = f"{current_settings.FRONTEND_URL.rstrip('/')}/admin?admin_verify={raw_token}"
     html_body = render_transactional_html(
@@ -395,27 +481,27 @@ def admin_onboard_register(payload: AdminOnboardRegister, db: Session = Depends(
             idempotency_key=f"adm-verify-{token_hash[:24]}",
         )
         sent_email = email_res.accepted
-        record_email_audit(db, category="admin_onboard_verify", result=email_res, actor_user_id=candidate.id)
+        record_email_audit(db, category="admin_onboard_verify", result=email_res, actor_user_id=None)
     except Exception as exc:
         logger.error("Unexpected error sending admin onboarding verification email: %s", type(exc).__name__)
         sent_email = False
 
     return {
-        "invite_id": inv.id,
+        "invite_id": invite_id,
         "email": email,
         "name": name,
-        "status": inv.status,
+        "status": "pending_verification",
         "verification_token_preview": raw_token if (not sent_email and not current_settings.is_production and current_settings.APP_ENV == "development") else None,
         "message": "Verification token sent. Verify your email to notify administrators for approval.",
     }
 
 
 @router.post("/onboard/verify")
-async def admin_onboard_verify(payload: AdminOnboardVerify, db: Session = Depends(get_db)):
+async def admin_onboard_verify(payload: AdminOnboardVerify, request: Request, db: Session = Depends(get_db)):
     from app.api.auth import verify_email
     from app.schemas.auth import VerifyEmailRequest
 
-    return await verify_email(VerifyEmailRequest(token=payload.token), db=db)
+    return await verify_email(VerifyEmailRequest(token=payload.token), request=request, db=db)
 
 
 @router.post("/admin-invites", status_code=status.HTTP_201_CREATED)
@@ -588,12 +674,13 @@ def cancel_admin_invite(
     inv.status = "cancelled"
     inv.cooldown_until = now + timedelta(days=10)
 
-    # Remove unapproved inactive candidate account so they cannot access anything
+    # Remove unapproved inactive candidate account & any staged pending registration
     if inv.candidate_user_id:
         cand = db.query(User).filter(User.id == inv.candidate_user_id, User.is_admin.is_(False)).first()
         if cand:
             db.delete(cand)
         inv.candidate_user_id = None
+    db.query(PendingRegistration).filter(PendingRegistration.email == inv.email).delete(synchronize_session=False)
 
     record_audit(
         db,

@@ -59,6 +59,7 @@ async def lifespan(app: FastAPI):
     db = SessionLocal()
     try:
         ensure_root_admin(db)
+        auth.purge_expired_pending_registrations(db)
         if settings.SEED_DEMO_DATA:
             seed_demo_data(db)
     finally:

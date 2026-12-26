@@ -14,6 +14,14 @@ os.environ["APP_ENV"] = "development"
 os.environ["SMTP_HOST"] = ""
 os.environ["HARMONY_COOLDOWN_SECONDS"] = "0"
 os.environ["HARMONY_MIN_MESSAGES_BETWEEN_INTERVENTIONS"] = "1"
+# Keep shared testclient IP from tripping production rate limits across unrelated E2E tests
+os.environ["AUTH_REGISTER_IP_LIMIT"] = "500"
+os.environ["AUTH_REGISTER_ID_LIMIT"] = "50"
+os.environ["AUTH_LOGIN_IP_LIMIT"] = "500"
+os.environ["AUTH_LOGIN_ID_MAX_FAILURES"] = "50"
+os.environ["AUTH_PASSWORD_IP_LIMIT"] = "500"
+os.environ["AUTH_PASSWORD_ID_LIMIT"] = "50"
+os.environ["AUTH_VERIFY_IP_LIMIT"] = "500"
 
 from app.core.database import Base, get_db  # noqa: E402
 from app.main import app as fastapi_app  # noqa: E402

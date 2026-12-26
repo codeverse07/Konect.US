@@ -1,24 +1,116 @@
+import ipaddress
 from typing import Optional
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.core.audit import record_audit
+from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import decode_token, rate_limiter
+from app.core.security import (
+    SlidingWindowRateLimiter,
+    decode_token,
+    login_ip_limiter,
+    login_lockout,
+    password_id_limiter,
+    password_ip_limiter,
+    rate_limiter,
+    register_id_limiter,
+    register_ip_limiter,
+    verify_ip_limiter,
+)
 from app.models.messaging import Room, RoomParticipant
 from app.models.user import User
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
-def check_rate_limit(request: Request) -> None:
-    client_ip = request.client.host if request.client else "unknown"
-    if not rate_limiter.check(client_ip):
+def get_client_ip(request: Request) -> str:
+    """Returns client IP, honoring proxy headers only when TRUST_PROXY_HEADERS is explicitly enabled."""
+    if get_settings().TRUST_PROXY_HEADERS:
+        for header in ("cf-connecting-ip", "x-forwarded-for", "x-real-ip"):
+            raw = request.headers.get(header, "")
+            if raw:
+                candidate = raw.split(",")[0].strip()
+                try:
+                    return str(ipaddress.ip_address(candidate))
+                except ValueError:
+                    continue
+    return request.client.host if request.client else "unknown"
+
+
+def _enforce_limiter(limiter: SlidingWindowRateLimiter, key: str, detail: str) -> None:
+    allowed, retry_after = limiter.check_with_retry(key)
+    if not allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Rate limit exceeded. Please pause briefly and try again.",
+            detail=detail,
+            headers={"Retry-After": str(retry_after)},
         )
+
+
+def check_rate_limit(request: Request) -> None:
+    client_ip = get_client_ip(request)
+    _enforce_limiter(rate_limiter, client_ip, "Rate limit exceeded. Please pause briefly and try again.")
+
+
+def check_register_rate_limit(request: Request, email: str) -> None:
+    client_ip = get_client_ip(request)
+    _enforce_limiter(
+        register_ip_limiter,
+        f"reg_ip:{client_ip}",
+        "Too many signup attempts from this device. Please wait before trying again.",
+    )
+    _enforce_limiter(
+        register_id_limiter,
+        f"reg_email:{email.lower().strip()}",
+        "Too many signup attempts for this email. Please check your inbox or wait before trying again.",
+    )
+
+
+def check_login_rate_limit(request: Request) -> None:
+    client_ip = get_client_ip(request)
+    _enforce_limiter(
+        login_ip_limiter,
+        f"login_ip:{client_ip}",
+        "Too many sign-in attempts. Please wait a few minutes and try again.",
+    )
+
+
+def check_login_lockout(portal: str, identifier: str) -> str:
+    lock_key = f"{portal}:{identifier.lower().strip()}"
+    locked, retry_after = login_lockout.is_locked(lock_key)
+    if locked:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed sign-in attempts. Please wait a few minutes and try again.",
+            headers={"Retry-After": str(retry_after)},
+        )
+    return lock_key
+
+
+def check_password_rate_limit(request: Request, identifier: Optional[str] = None) -> None:
+    client_ip = get_client_ip(request)
+    _enforce_limiter(
+        password_ip_limiter,
+        f"pw_ip:{client_ip}",
+        "Too many password or verification requests. Please wait a few minutes and try again.",
+    )
+    if identifier:
+        _enforce_limiter(
+            password_id_limiter,
+            f"pw_id:{identifier.lower().strip()}",
+            "Too many requests for this email. Please check your inbox or wait a few minutes.",
+        )
+
+
+def check_verify_rate_limit(request: Request) -> None:
+    client_ip = get_client_ip(request)
+    _enforce_limiter(
+        verify_ip_limiter,
+        f"verify_ip:{client_ip}",
+        "Too many verification attempts. Please wait a few minutes and try again.",
+    )
 
 
 def get_current_user(

@@ -8,6 +8,7 @@ class RegisterRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=40, pattern=r"^[a-zA-Z0-9_.-]+$")
     password: str = Field(..., min_length=8, max_length=128)
     display_name: str = Field(..., min_length=1, max_length=120)
+    website_url: Optional[str] = Field(None, max_length=255)  # Honeypot trap for bots
 
 
 class RegisterResponse(BaseModel):

@@ -34,6 +34,7 @@ export const AdminAuthPage: React.FC<AdminAuthPageProps> = ({ lockedNormalUser =
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [websiteUrl, setWebsiteUrl] = useState("");
   const [tokenInput, setTokenInput] = useState("");
   const [previewToken, setPreviewToken] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -117,6 +118,7 @@ export const AdminAuthPage: React.FC<AdminAuthPageProps> = ({ lockedNormalUser =
           name: trimmedName,
           email: trimmedEmail,
           password,
+          website_url: websiteUrl,
         });
         setPreviewToken(res.verification_token_preview || null);
         if (res.verification_token_preview) setTokenInput(res.verification_token_preview);
@@ -264,6 +266,18 @@ export const AdminAuthPage: React.FC<AdminAuthPageProps> = ({ lockedNormalUser =
             )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
+              {mode === "register" && (
+                <input
+                  type="text"
+                  name="website_url"
+                  value={websiteUrl}
+                  onChange={(e) => setWebsiteUrl(e.target.value)}
+                  tabIndex={-1}
+                  autoComplete="off"
+                  aria-hidden="true"
+                  className="sr-only"
+                />
+              )}
               {mode === "register" && (
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">Full Name</label>

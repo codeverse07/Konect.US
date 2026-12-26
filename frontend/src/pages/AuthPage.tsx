@@ -68,6 +68,7 @@ export const AuthPage: React.FC = () => {
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
+  const [websiteUrl, setWebsiteUrl] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [tokenInput, setTokenInput] = useState("");
@@ -227,6 +228,7 @@ export const AuthPage: React.FC = () => {
           username: trimmedUsername,
           display_name: trimmedDisplayName,
           password,
+          website_url: websiteUrl,
         });
         setPreviewToken(res.verification_token_preview || null);
         if (res.verification_token_preview) setTokenInput(res.verification_token_preview);
@@ -613,6 +615,18 @@ export const AuthPage: React.FC = () => {
             )}
 
             <form onSubmit={handleSubmit} className="space-y-3.5">
+              {mode === "register" && (
+                <input
+                  type="text"
+                  name="website_url"
+                  value={websiteUrl}
+                  onChange={(e) => setWebsiteUrl(e.target.value)}
+                  tabIndex={-1}
+                  autoComplete="off"
+                  aria-hidden="true"
+                  className="sr-only"
+                />
+              )}
               {(mode === "login" || mode === "register" || mode === "forgot") && (
                 <div className="relative">
                   <Mail className="absolute left-3.5 top-3.5 h-4 w-4 text-[var(--text-muted)]" />

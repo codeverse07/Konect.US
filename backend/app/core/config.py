@@ -84,8 +84,26 @@ class Settings(BaseSettings):
     ROOT_ADMIN_INITIAL_PASSWORD: str = "KonectRoot#2026!"
     ADMIN_EMAILS: str = ""
 
-    # Rate limit defaults
+    # Rate limit & anti-abuse defaults (override via env for tuning)
     RATE_LIMIT_REQUESTS_PER_MINUTE: int = 120
+    TRUST_PROXY_HEADERS: bool = False
+    PENDING_REGISTRATION_EXPIRE_HOURS: int = 24
+
+    AUTH_REGISTER_IP_LIMIT: int = 5
+    AUTH_REGISTER_ID_LIMIT: int = 3
+    AUTH_REGISTER_WINDOW_SECONDS: int = 3600
+
+    AUTH_LOGIN_IP_LIMIT: int = 10
+    AUTH_LOGIN_WINDOW_SECONDS: int = 300
+    AUTH_LOGIN_ID_MAX_FAILURES: int = 5
+    AUTH_LOGIN_LOCKOUT_SECONDS: int = 900
+
+    AUTH_PASSWORD_IP_LIMIT: int = 5
+    AUTH_PASSWORD_ID_LIMIT: int = 3
+    AUTH_PASSWORD_WINDOW_SECONDS: int = 900
+
+    AUTH_VERIFY_IP_LIMIT: int = 10
+    AUTH_VERIFY_WINDOW_SECONDS: int = 900
 
     # Transactional Email Delivery (auto | resend | brevo_api | smtp)
     EMAIL_PROVIDER: str = "auto"

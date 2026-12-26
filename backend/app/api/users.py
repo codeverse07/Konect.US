@@ -146,6 +146,7 @@ def search_users(
             User.id != current_user.id,
             User.is_deleted.is_(False),
             User.is_active.is_(True),
+            User.is_verified.is_(True),
             (User.username.ilike(term) | User.email.ilike(term) | Profile.display_name.ilike(term)),
         )
         .limit(15)

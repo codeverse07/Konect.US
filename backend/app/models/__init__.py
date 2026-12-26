@@ -1,4 +1,4 @@
-from app.models.user import AdminInvite, User, AuthToken, Profile, UserPreference, ConsentRecord
+from app.models.user import AdminInvite, PendingRegistration, User, AuthToken, Profile, UserPreference, ConsentRecord
 from app.models.messaging import (
     Room,
     RoomParticipant,
@@ -35,6 +35,7 @@ from app.models.personality import (
 
 __all__ = [
     "AdminInvite",
+    "PendingRegistration",
     "User",
     "AuthToken",
     "Profile",

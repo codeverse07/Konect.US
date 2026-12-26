@@ -123,6 +123,27 @@ class ConsentRecord(Base):
     )
 
 
+class PendingRegistration(Base):
+    """
+    Lightweight staging table for unverified signups (normal users and admin onboarding candidates).
+    Keeps users/profiles/user_preferences/consent_records completely free of unverified accounts
+    until email token verification succeeds. Expired rows are purged automatically.
+    """
+
+    __tablename__ = "pending_registrations"
+
+    id = Column(String(36), primary_key=True, default=_uuid)
+    email = Column(String(255), unique=True, nullable=False, index=True)
+    username = Column(String(64), unique=True, nullable=True, index=True)  # NULL for admin onboarding candidates
+    display_name = Column(String(120), nullable=False)
+    password_hash = Column(String(255), nullable=False)
+    is_admin_candidate = Column(Boolean, default=False, nullable=False)
+    token_hash = Column(String(128), unique=True, nullable=False, index=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
+
+
 class AdminInvite(Base):
     __tablename__ = "admin_invites"
 
