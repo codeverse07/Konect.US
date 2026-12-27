@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import get_current_user
 from app.core.audit import record_audit
@@ -56,66 +57,76 @@ async def submit_safety_report(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    report = SafetyReport(
-        reporter_user_id=current_user.id,
-        reported_user_id=payload.reported_user_id,
-        room_id=payload.room_id,
-        bridge_session_id=payload.bridge_session_id,
-        category=payload.category,
-        severity=payload.severity,
-        description=payload.description.strip(),
-        status="escalated" if payload.severity in ("high", "critical") or payload.category == "human_escalation" else "open",
-    )
-    db.add(report)
+    def _persist_report():
+        report = SafetyReport(
+            reporter_user_id=current_user.id,
+            reported_user_id=payload.reported_user_id,
+            room_id=payload.room_id,
+            bridge_session_id=payload.bridge_session_id,
+            category=payload.category,
+            severity=payload.severity,
+            description=payload.description.strip(),
+            status="escalated" if payload.severity in ("high", "critical") or payload.category == "human_escalation" else "open",
+        )
+        db.add(report)
 
-    frozen_room_id = None
-    if payload.freeze_session:
-        if payload.room_id:
-            room = db.query(Room).filter(Room.id == payload.room_id).first()
-            if room:
-                room.is_frozen_for_safety = True
-                frozen_room_id = room.id
-        if payload.bridge_session_id:
-            bridge = db.query(BridgeSession).filter(BridgeSession.id == payload.bridge_session_id).first()
-            if bridge:
-                bridge.safety_frozen = True
-                bridge.status = "escalated"
-                room = db.query(Room).filter(Room.id == bridge.room_id).first()
+        frozen_room_id = None
+        if payload.freeze_session:
+            if payload.room_id:
+                room = db.query(Room).filter(Room.id == payload.room_id).first()
                 if room:
                     room.is_frozen_for_safety = True
                     frozen_room_id = room.id
+            if payload.bridge_session_id:
+                bridge = db.query(BridgeSession).filter(BridgeSession.id == payload.bridge_session_id).first()
+                if bridge:
+                    bridge.safety_frozen = True
+                    bridge.status = "escalated"
+                    room = db.query(Room).filter(Room.id == bridge.room_id).first()
+                    if room:
+                        room.is_frozen_for_safety = True
+                        frozen_room_id = room.id
 
-    record_audit(
-        db,
-        action="safety_report_submitted",
-        target_type="safety_report",
-        target_id=report.id,
-        actor_user_id=current_user.id,
-        outcome="escalated",
-        details={"category": payload.category, "severity": payload.severity},
-    )
-    db.commit()
-    db.refresh(report)
+        record_audit(
+            db,
+            action="safety_report_submitted",
+            target_type="safety_report",
+            target_id=report.id,
+            actor_user_id=current_user.id,
+            outcome="escalated",
+            details={"category": payload.category, "severity": payload.severity},
+        )
+        db.commit()
+        db.refresh(report)
+        admin_ids = [
+            adm.id
+            for adm in db.query(User.id)
+            .filter(User.is_admin.is_(True), User.is_active.is_(True), User.is_deleted.is_(False))
+            .all()
+        ]
+        response_data = {
+            "id": report.id,
+            "status": report.status,
+            "category": report.category,
+            "severity": report.severity,
+            "created_at": report.created_at,
+            "resources": SUPPORT_RESOURCES,
+        }
+        return response_data, frozen_room_id, admin_ids
+
+    response_data, frozen_room_id, admin_ids = await run_in_threadpool(_persist_report)
 
     if frozen_room_id:
         await ws_manager.broadcast_to_room(
             frozen_room_id,
             {"type": "safety_freeze", "room_id": frozen_room_id, "reason": "Session paused for safety / human support."},
         )
-    admins = db.query(User).filter(User.is_admin.is_(True), User.is_active.is_(True), User.is_deleted.is_(False)).all()
-    for adm in admins:
+    for adm_id in admin_ids:
         await ws_manager.send_to_user(
-            adm.id,
-            {"type": "notification", "kind": "safety", "title": "New Safety Report", "report_id": report.id},
+            adm_id,
+            {"type": "notification", "kind": "safety", "title": "New Safety Report", "report_id": response_data["id"]},
         )
-    return {
-        "id": report.id,
-        "status": report.status,
-        "category": report.category,
-        "severity": report.severity,
-        "created_at": report.created_at,
-        "resources": SUPPORT_RESOURCES,
-    }
+    return response_data
 
 
 @router.get("/reports")

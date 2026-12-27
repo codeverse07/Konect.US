@@ -1,4 +1,6 @@
+import asyncio
 from datetime import datetime, timezone
+from typing import List, Optional, Tuple
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
 
@@ -11,15 +13,9 @@ from app.models.user import User, UserPreference
 router = APIRouter()
 
 
-@router.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket, token: str = ""):
-    payload = decode_token(token)
-    if not payload or payload.get("type") != "access":
-        await websocket.close(code=4001)
-        return
-
-    user_id = payload.get("sub")
-    ver = payload.get("ver")
+def _load_ws_context(user_id: Optional[str], ver) -> Optional[Tuple[List[str], bool]]:
+    if not user_id:
+        return None
     db: Session = SessionLocal()
     try:
         user = (
@@ -33,9 +29,7 @@ async def websocket_endpoint(websocket: WebSocket, token: str = ""):
             .first()
         )
         if not user or user.token_version != ver:
-            await websocket.close(code=4001)
-            return
-        # Auto-join all rooms user participates in
+            return None
         my_rooms = [
             rp.room_id
             for rp in db.query(RoomParticipant)
@@ -43,9 +37,43 @@ async def websocket_endpoint(websocket: WebSocket, token: str = ""):
             .all()
         ]
         pref = db.query(UserPreference).filter(UserPreference.user_id == user.id).first()
-        allow_typing = True if not pref else pref.allow_typing_indicators
+        allow_typing = True if not pref else bool(pref.allow_typing_indicators)
+        return my_rooms, allow_typing
     finally:
         db.close()
+
+
+def _is_room_participant(room_id: str, user_id: str) -> bool:
+    db_chk: Session = SessionLocal()
+    try:
+        ok = (
+            db_chk.query(RoomParticipant)
+            .filter(
+                RoomParticipant.room_id == room_id,
+                RoomParticipant.user_id == user_id,
+                RoomParticipant.left_at.is_(None),
+            )
+            .first()
+        )
+        return ok is not None
+    finally:
+        db_chk.close()
+
+
+@router.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket, token: str = ""):
+    payload = decode_token(token)
+    if not payload or payload.get("type") != "access":
+        await websocket.close(code=4001)
+        return
+
+    user_id = payload.get("sub")
+    ver = payload.get("ver")
+    ws_ctx = await asyncio.to_thread(_load_ws_context, user_id, ver)
+    if ws_ctx is None:
+        await websocket.close(code=4001)
+        return
+    my_rooms, allow_typing = ws_ctx
 
     await ws_manager.connect(websocket, user_id)
     for rid in my_rooms:
@@ -57,23 +85,8 @@ async def websocket_endpoint(websocket: WebSocket, token: str = ""):
             ev_type = data.get("type")
             if ev_type == "join_room":
                 rid = data.get("room_id")
-                if rid:
-                    # Verify authorization before joining room channel
-                    db_chk = SessionLocal()
-                    try:
-                        ok = (
-                            db_chk.query(RoomParticipant)
-                            .filter(
-                                RoomParticipant.room_id == rid,
-                                RoomParticipant.user_id == user_id,
-                                RoomParticipant.left_at.is_(None),
-                            )
-                            .first()
-                        )
-                    finally:
-                        db_chk.close()
-                    if ok:
-                        ws_manager.join_room(websocket, rid)
+                if rid and await asyncio.to_thread(_is_room_participant, rid, user_id):
+                    ws_manager.join_room(websocket, rid)
             elif ev_type == "leave_room":
                 rid = data.get("room_id")
                 if rid:

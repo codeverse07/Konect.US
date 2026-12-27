@@ -4,6 +4,7 @@ from typing import Optional
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import case, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -214,7 +215,7 @@ def admin_login(payload: AdminLoginRequest, request: Request, db: Session = Depe
 
 
 @router.get("/overview")
-async def admin_overview(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+def admin_overview(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     total_users = (
         db.query(User)
         .filter(User.is_deleted.is_(False), User.is_admin.is_(False), User.is_verified.is_(True))
@@ -234,16 +235,20 @@ async def admin_overview(admin: User = Depends(require_admin), db: Session = Dep
     frozen_rooms = db.query(Room).filter(Room.is_frozen_for_safety.is_(True)).count()
 
     total_messages = db.query(Message).count()
-    total_interventions = db.query(AIIntervention).count()
-    spoken_ai = db.query(AIIntervention).filter(AIIntervention.decision_type.in_(["RESPOND", "SUGGEST"])).count()
-    silent_ai = db.query(AIIntervention).filter(AIIntervention.decision_type.in_(["SILENCE", "WAIT"])).count()
+    total_interventions, spoken_ai, silent_ai, avg_latency_raw, total_tokens = (
+        db.query(
+            func.count(AIIntervention.id),
+            func.coalesce(func.sum(case((AIIntervention.decision_type.in_(["RESPOND", "SUGGEST"]), 1), else_=0)), 0),
+            func.coalesce(func.sum(case((AIIntervention.decision_type.in_(["SILENCE", "WAIT"]), 1), else_=0)), 0),
+            func.avg(AIIntervention.latency_ms),
+            func.coalesce(func.sum(AIIntervention.token_count), 0),
+        ).one()
+    )
     open_reports = db.query(SafetyReport).filter(SafetyReport.status.in_(["open", "escalated", "reviewing"])).count()
     pending_admin_approvals = db.query(AdminInvite).filter(AdminInvite.status == "pending_approval").count()
 
-    ivs = db.query(AIIntervention).all()
-    avg_latency_ms = int(sum(i.latency_ms for i in ivs) / len(ivs)) if ivs else 0
-    total_tokens = sum(i.token_count for i in ivs)
-    provider_stat = await provider_router.status()
+    avg_latency_ms = int(avg_latency_raw) if avg_latency_raw is not None else 0
+    provider_stat = provider_router.status_snapshot()
 
     return {
         "users": {
@@ -261,11 +266,11 @@ async def admin_overview(admin: User = Depends(require_admin), db: Session = Dep
             "total_messages": total_messages,
         },
         "ai_harmony": {
-            "total_evaluations": total_interventions,
-            "spoken_interventions": spoken_ai,
-            "deliberate_silences": silent_ai,
+            "total_evaluations": int(total_interventions or 0),
+            "spoken_interventions": int(spoken_ai or 0),
+            "deliberate_silences": int(silent_ai or 0),
             "avg_latency_ms": avg_latency_ms,
-            "total_tokens": total_tokens,
+            "total_tokens": int(total_tokens or 0),
             "provider": provider_stat,
         },
         "safety": {

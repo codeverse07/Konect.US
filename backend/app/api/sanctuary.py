@@ -1,6 +1,7 @@
 from typing import Dict, List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.ai_harmony.service import generate_sanctuary_insight, reflect_on_journal
 from app.api.deps import get_current_user, require_non_admin_user
@@ -154,37 +155,46 @@ async def create_session_insight(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    room = db.query(Room).filter(Room.id == room_id, Room.room_type == "sanctuary").first()
-    if not room:
-        raise HTTPException(status_code=404, detail="Sanctuary session not found.")
-    if room.owner_user_id != current_user.id:
-        record_audit(db, action="unauthorized_sanctuary_access", target_type="room", target_id=room_id, actor_user_id=current_user.id, outcome="denied")
+    def _load_sanctuary_messages():
+        room = db.query(Room).filter(Room.id == room_id, Room.room_type == "sanctuary").first()
+        if not room:
+            raise HTTPException(status_code=404, detail="Sanctuary session not found.")
+        if room.owner_user_id != current_user.id:
+            record_audit(db, action="unauthorized_sanctuary_access", target_type="room", target_id=room_id, actor_user_id=current_user.id, outcome="denied")
+            db.commit()
+            raise HTTPException(status_code=403, detail="Private Sanctuary access denied.")
+
+        conv = db.query(Conversation).filter(Conversation.room_id == room.id).first()
+        msgs = (
+            db.query(Message)
+            .filter(Message.conversation_id == conv.id, Message.sender_type == "user", Message.is_deleted.is_(False))
+            .order_by(Message.created_at.asc())
+            .all()
+        )
+        if not msgs:
+            raise HTTPException(status_code=400, detail="Share at least one reflection message before generating an insight.")
+        return conv.id, [m.content for m in msgs]
+
+    conv_id, msg_contents = await run_in_threadpool(_load_sanctuary_messages)
+    res = await generate_sanctuary_insight(msg_contents)
+
+    def _save_insight():
+        conv = db.query(Conversation).filter(Conversation.id == conv_id).first()
+        insight = PersonalInsight(
+            user_id=current_user.id,
+            conversation_id=conv_id,
+            title=res["title"],
+            summary=res["summary"],
+            themes=res["themes"],
+        )
+        db.add(insight)
+        if conv:
+            conv.summary = res["summary"]
         db.commit()
-        raise HTTPException(status_code=403, detail="Private Sanctuary access denied.")
+        db.refresh(insight)
+        return PersonalInsightOut.model_validate(insight)
 
-    conv = db.query(Conversation).filter(Conversation.room_id == room.id).first()
-    msgs = (
-        db.query(Message)
-        .filter(Message.conversation_id == conv.id, Message.sender_type == "user", Message.is_deleted.is_(False))
-        .order_by(Message.created_at.asc())
-        .all()
-    )
-    if not msgs:
-        raise HTTPException(status_code=400, detail="Share at least one reflection message before generating an insight.")
-
-    res = await generate_sanctuary_insight([m.content for m in msgs])
-    insight = PersonalInsight(
-        user_id=current_user.id,
-        conversation_id=conv.id,
-        title=res["title"],
-        summary=res["summary"],
-        themes=res["themes"],
-    )
-    db.add(insight)
-    conv.summary = res["summary"]
-    db.commit()
-    db.refresh(insight)
-    return PersonalInsightOut.model_validate(insight)
+    return await run_in_threadpool(_save_insight)
 
 
 @router.get("/insights", response_model=List[PersonalInsightOut])
@@ -238,35 +248,40 @@ async def create_journal(
 ):
     ai_refl = ""
     if payload.request_ai_reflection:
-        style_block = ""
-        try:
-            from app.ai_harmony.personality.engine import run_stage1b_realtime
-            b = run_stage1b_realtime(
-                db,
-                room_type="sanctuary",
-                conversation_id=f"journal:{current_user.id}",
-                acting_user_id=current_user.id,
-                participant_ids=[current_user.id],
-                latest_message=payload.content,
-            )
-            style_block = b.policy.to_prompt_block()
-        except Exception:
-            style_block = ""
+        def _compute_style_block() -> str:
+            try:
+                from app.ai_harmony.personality.engine import run_stage1b_realtime
+                b = run_stage1b_realtime(
+                    db,
+                    room_type="sanctuary",
+                    conversation_id=f"journal:{current_user.id}",
+                    acting_user_id=current_user.id,
+                    participant_ids=[current_user.id],
+                    latest_message=payload.content,
+                )
+                return b.policy.to_prompt_block()
+            except Exception:
+                return ""
+
+        style_block = await run_in_threadpool(_compute_style_block)
         ai_refl = await reflect_on_journal(payload.title, payload.content, payload.mood_tag, style_block=style_block)
 
-    entry = JournalEntry(
-        user_id=current_user.id,
-        title=payload.title.strip(),
-        prompt_used=payload.prompt_used.strip(),
-        content=payload.content.strip(),
-        mood_tag=payload.mood_tag.strip(),
-        ai_reflection=ai_refl,
-        is_private=True,
-    )
-    db.add(entry)
-    db.commit()
-    db.refresh(entry)
-    return JournalOut.model_validate(entry)
+    def _save_journal():
+        entry = JournalEntry(
+            user_id=current_user.id,
+            title=payload.title.strip(),
+            prompt_used=payload.prompt_used.strip(),
+            content=payload.content.strip(),
+            mood_tag=payload.mood_tag.strip(),
+            ai_reflection=ai_refl,
+            is_private=True,
+        )
+        db.add(entry)
+        db.commit()
+        db.refresh(entry)
+        return JournalOut.model_validate(entry)
+
+    return await run_in_threadpool(_save_journal)
 
 
 @router.get("/journals", response_model=List[JournalOut])

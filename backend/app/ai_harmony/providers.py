@@ -516,6 +516,35 @@ class ProviderRouter:
 
         return await self.fallback.generate(system_prompt, user_prompt, temperature, json_mode)
 
+    def status_snapshot(self) -> Dict[str, Any]:
+        """Lightweight, zero-network provider status snapshot safe for health checks and dashboards."""
+        s = get_settings()
+        pref = s.LLM_PROVIDER.lower()
+        active = "local_fallback"
+        model = self.fallback.model
+        base_url = ""
+        if pref != "local_fallback":
+            if s.OPENAI_API_KEY and pref in ("auto", "openai"):
+                active, model, base_url = "openai", s.effective_openai_model, s.effective_openai_base_url
+            elif s.GEMINI_API_KEY and pref in ("auto", "gemini"):
+                active, model = "gemini", s.GEMINI_MODEL
+            elif s.ANTHROPIC_API_KEY and pref in ("auto", "anthropic"):
+                active, model = "anthropic", s.ANTHROPIC_MODEL
+            elif pref == "ollama" and s.OLLAMA_BASE_URL:
+                active, model, base_url = "ollama", s.OLLAMA_MODEL, s.OLLAMA_BASE_URL
+
+        return {
+            "configured_mode": s.LLM_PROVIDER,
+            "active_provider": active,
+            "active_model": model,
+            "active_base_url": base_url,
+            "last_error": self.last_error,
+            "ollama_reachable": False,
+            "openai_configured": bool(s.OPENAI_API_KEY),
+            "gemini_configured": bool(s.GEMINI_API_KEY),
+            "anthropic_configured": bool(s.ANTHROPIC_API_KEY),
+        }
+
     async def status(self) -> Dict[str, Any]:
         s = get_settings()
         ollama_up = False

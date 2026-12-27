@@ -14,8 +14,20 @@ from app.core.config import get_settings
 
 settings = get_settings()
 
-# Pre-computed dummy bcrypt hash used on unknown accounts so timing stays uniform
-_DUMMY_PASSWORD_HASH = bcrypt.hashpw(b"konect-timing-shield-dummy", bcrypt.gensalt(rounds=12)).decode("utf-8")
+# Lazily computed dummy bcrypt hash so module import stays fast while keeping uniform timing on unknown accounts
+_dummy_password_hash: Optional[str] = None
+_dummy_hash_lock = threading.Lock()
+
+
+def _get_dummy_password_hash() -> str:
+    global _dummy_password_hash
+    if _dummy_password_hash is None:
+        with _dummy_hash_lock:
+            if _dummy_password_hash is None:
+                _dummy_password_hash = bcrypt.hashpw(
+                    b"konect-timing-shield-dummy", bcrypt.gensalt(rounds=12)
+                ).decode("utf-8")
+    return _dummy_password_hash
 
 
 def hash_password(password: str) -> str:
@@ -32,7 +44,7 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
 
 def dummy_verify_password(plain_password: str) -> None:
     """Runs constant-cost bcrypt work for missing/non-matching accounts to mitigate timing enumeration."""
-    verify_password(plain_password, _DUMMY_PASSWORD_HASH)
+    verify_password(plain_password, _get_dummy_password_hash())
 
 
 def hash_token(raw_token: str) -> str:

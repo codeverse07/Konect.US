@@ -8,6 +8,7 @@ from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.core.audit import record_audit
 from app.core.config import get_settings
@@ -108,47 +109,52 @@ async def resend_webhook_listener(request: Request, db: Session = Depends(get_db
     email_id = str(data.get("email_id") or "")
     event_key = f"{svix_id}:{event_type}"[:64]
 
-    # Idempotent processing check using existing AuditLog table
-    existing = (
-        db.query(AuditLog)
-        .filter(AuditLog.action == "resend_webhook_event", AuditLog.target_id == event_key)
-        .first()
-    )
-    if existing:
-        return {"received": True, "duplicate": True, "event_id": svix_id, "type": event_type}
+    client_ip = request.client.host if request.client else ""
 
-    to_list = data.get("to") if isinstance(data.get("to"), list) else []
-    masked_recipients = [mask_email(str(addr)) for addr in to_list[:5]]
-    bounce_info = data.get("bounce") if isinstance(data.get("bounce"), dict) else {}
-
-    outcome = "success"
-    if event_type in ("email.bounced", "email.complained"):
-        outcome = "denied"
-        logger.warning(
-            "Resend webhook alert event=%s email_id=%s recipients=%s bounce_type=%s",
-            event_type,
-            email_id or "-",
-            masked_recipients,
-            bounce_info.get("type", ""),
+    def _record_webhook_sync() -> Dict[str, Any]:
+        # Idempotent processing check using existing AuditLog table
+        existing = (
+            db.query(AuditLog)
+            .filter(AuditLog.action == "resend_webhook_event", AuditLog.target_id == event_key)
+            .first()
         )
-    elif event_type in SUPPORTED_RESEND_EVENTS:
-        logger.info("Resend webhook event=%s email_id=%s recipients=%s", event_type, email_id or "-", masked_recipients)
+        if existing:
+            return {"received": True, "duplicate": True, "event_id": svix_id, "type": event_type}
 
-    record_audit(
-        db,
-        action="resend_webhook_event",
-        target_type="email_webhook",
-        target_id=event_key,
-        outcome=outcome,
-        details={
-            "svix_id": svix_id,
-            "event_type": event_type,
-            "email_id": email_id,
-            "recipients_masked": masked_recipients,
-            "bounce_type": bounce_info.get("type", ""),
-            "bounce_sub_type": bounce_info.get("subType", ""),
-        },
-        ip_address=request.client.host if request.client else "",
-    )
-    db.commit()
-    return {"received": True, "duplicate": False, "event_id": svix_id, "type": event_type}
+        to_list = data.get("to") if isinstance(data.get("to"), list) else []
+        masked_recipients = [mask_email(str(addr)) for addr in to_list[:5]]
+        bounce_info = data.get("bounce") if isinstance(data.get("bounce"), dict) else {}
+
+        outcome = "success"
+        if event_type in ("email.bounced", "email.complained"):
+            outcome = "denied"
+            logger.warning(
+                "Resend webhook alert event=%s email_id=%s recipients=%s bounce_type=%s",
+                event_type,
+                email_id or "-",
+                masked_recipients,
+                bounce_info.get("type", ""),
+            )
+        elif event_type in SUPPORTED_RESEND_EVENTS:
+            logger.info("Resend webhook event=%s email_id=%s recipients=%s", event_type, email_id or "-", masked_recipients)
+
+        record_audit(
+            db,
+            action="resend_webhook_event",
+            target_type="email_webhook",
+            target_id=event_key,
+            outcome=outcome,
+            details={
+                "svix_id": svix_id,
+                "event_type": event_type,
+                "email_id": email_id,
+                "recipients_masked": masked_recipients,
+                "bounce_type": bounce_info.get("type", ""),
+                "bounce_sub_type": bounce_info.get("subType", ""),
+            },
+            ip_address=client_ip,
+        )
+        db.commit()
+        return {"received": True, "duplicate": False, "event_id": svix_id, "type": event_type}
+
+    return await run_in_threadpool(_record_webhook_sync)

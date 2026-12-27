@@ -17,6 +17,30 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    bind = op.get_bind()
+    if bind.dialect.name == "sqlite":
+        with op.batch_alter_table("ai_interventions") as batch_op:
+            batch_op.alter_column(
+                "alternative_interpretation",
+                existing_type=sa.String(length=128),
+                type_=sa.Text(),
+                existing_nullable=False,
+            )
+            batch_op.alter_column(
+                "recommended_action",
+                existing_type=sa.String(length=128),
+                type_=sa.Text(),
+                existing_nullable=False,
+            )
+        with op.batch_alter_table("agent_messages") as batch_op:
+            batch_op.alter_column(
+                "to_agent",
+                existing_type=sa.String(length=64),
+                type_=sa.Text(),
+                existing_nullable=False,
+            )
+        return
+
     op.alter_column(
         "ai_interventions",
         "alternative_interpretation",

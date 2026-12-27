@@ -4,6 +4,7 @@ import logging
 from typing import Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.ai_harmony.graph import execute_harmony_pipeline
 from app.ai_harmony.personality.engine import run_stage1b_background_learning
@@ -137,77 +138,88 @@ async def create_or_get_direct_room(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if payload.peer_user_id == current_user.id:
-        raise HTTPException(status_code=400, detail="Cannot start a direct conversation with yourself; use Inner Sanctuary.")
-    peer = db.query(User).filter(User.id == payload.peer_user_id, User.is_deleted.is_(False)).first()
-    if not peer:
-        raise HTTPException(status_code=404, detail="Recipient user not found.")
+    def _get_or_create_direct():
+        if payload.peer_user_id == current_user.id:
+            raise HTTPException(status_code=400, detail="Cannot start a direct conversation with yourself; use Inner Sanctuary.")
+        peer = db.query(User).filter(User.id == payload.peer_user_id, User.is_deleted.is_(False)).first()
+        if not peer:
+            raise HTTPException(status_code=404, detail="Recipient user not found.")
 
-    # Reuse existing direct room between these two users if present
-    my_directs = (
-        db.query(Room)
-        .join(RoomParticipant, RoomParticipant.room_id == Room.id)
-        .filter(Room.room_type == "direct", RoomParticipant.user_id == current_user.id, RoomParticipant.left_at.is_(None))
-        .all()
-    )
-    for r in my_directs:
-        pids = {
-            p.user_id
-            for p in db.query(RoomParticipant).filter(RoomParticipant.room_id == r.id, RoomParticipant.left_at.is_(None)).all()
-        }
-        if pids == {current_user.id, peer.id}:
-            conv = db.query(Conversation).filter(Conversation.room_id == r.id).first()
-            return RoomSummaryOut(
-                id=r.id,
-                room_type=r.room_type,
-                title=r.title,
+        # Reuse existing direct room between these two users if present
+        my_directs = (
+            db.query(Room)
+            .join(RoomParticipant, RoomParticipant.room_id == Room.id)
+            .filter(Room.room_type == "direct", RoomParticipant.user_id == current_user.id, RoomParticipant.left_at.is_(None))
+            .all()
+        )
+        for r in my_directs:
+            pids = {
+                p.user_id
+                for p in db.query(RoomParticipant).filter(RoomParticipant.room_id == r.id, RoomParticipant.left_at.is_(None)).all()
+            }
+            if pids == {current_user.id, peer.id}:
+                conv = db.query(Conversation).filter(Conversation.room_id == r.id).first()
+                return (
+                    RoomSummaryOut(
+                        id=r.id,
+                        room_type=r.room_type,
+                        title=r.title,
+                        conversation_id=conv.id,
+                        mode=conv.mode,
+                        is_frozen_for_safety=r.is_frozen_for_safety,
+                        ai_enabled=r.ai_enabled,
+                        unread_count=0,
+                        participants=[],
+                    ),
+                    peer.id,
+                    False,
+                )
+
+        peer_prof = db.query(Profile).filter(Profile.user_id == peer.id).first()
+        my_prof = db.query(Profile).filter(Profile.user_id == current_user.id).first()
+        title = payload.title or f"{my_prof.display_name if my_prof else current_user.username} & {peer_prof.display_name if peer_prof else peer.username}"
+
+        room = Room(room_type="direct", title=title, owner_user_id=current_user.id, ai_enabled=True)
+        db.add(room)
+        db.flush()
+        db.add(RoomParticipant(room_id=room.id, user_id=current_user.id, role="owner"))
+        db.add(RoomParticipant(room_id=room.id, user_id=peer.id, role="participant"))
+        conv = Conversation(room_id=room.id, kind="direct", title=title, mode="connect")
+        db.add(conv)
+        db.commit()
+        db.refresh(room)
+        return (
+            RoomSummaryOut(
+                id=room.id,
+                room_type=room.room_type,
+                title=room.title,
                 conversation_id=conv.id,
                 mode=conv.mode,
-                is_frozen_for_safety=r.is_frozen_for_safety,
-                ai_enabled=r.ai_enabled,
+                is_frozen_for_safety=False,
+                is_terminated=False,
+                ai_enabled=True,
                 unread_count=0,
                 participants=[],
-            )
+            ),
+            peer.id,
+            True,
+        )
 
-    peer_prof = db.query(Profile).filter(Profile.user_id == peer.id).first()
-    my_prof = db.query(Profile).filter(Profile.user_id == current_user.id).first()
-    title = payload.title or f"{my_prof.display_name if my_prof else current_user.username} & {peer_prof.display_name if peer_prof else peer.username}"
-
-    room = Room(room_type="direct", title=title, owner_user_id=current_user.id, ai_enabled=True)
-    db.add(room)
-    db.flush()
-    db.add(RoomParticipant(room_id=room.id, user_id=current_user.id, role="owner"))
-    db.add(RoomParticipant(room_id=room.id, user_id=peer.id, role="participant"))
-    conv = Conversation(room_id=room.id, kind="direct", title=title, mode="connect")
-    db.add(conv)
-    db.commit()
-    db.refresh(room)
-
-    ws_manager.ensure_user_joined_room(current_user.id, room.id)
-    ws_manager.ensure_user_joined_room(peer.id, room.id)
-    await ws_manager.send_to_user(
-        peer.id,
-        {
-            "type": "room_created",
-            "room_id": room.id,
-            "room_type": "direct",
-            "title": room.title,
-            "actor_user_id": current_user.id,
-        },
-    )
-
-    return RoomSummaryOut(
-        id=room.id,
-        room_type=room.room_type,
-        title=room.title,
-        conversation_id=conv.id,
-        mode=conv.mode,
-        is_frozen_for_safety=False,
-        is_terminated=False,
-        ai_enabled=True,
-        unread_count=0,
-        participants=[],
-    )
+    out, peer_id, created = await run_in_threadpool(_get_or_create_direct)
+    if created:
+        ws_manager.ensure_user_joined_room(current_user.id, out.id)
+        ws_manager.ensure_user_joined_room(peer_id, out.id)
+        await ws_manager.send_to_user(
+            peer_id,
+            {
+                "type": "room_created",
+                "room_id": out.id,
+                "room_type": "direct",
+                "title": out.title,
+                "actor_user_id": current_user.id,
+            },
+        )
+    return out
 
 
 @router.get("/rooms/{room_id}/messages", response_model=List[MessageOut])
@@ -239,8 +251,8 @@ async def _process_harmony_for_message(
     user_msg: Message,
     acting_user_id: str,
 ):
-    open_safety_flags = (
-        db.query(SafetyReport)
+    open_safety_flags = await run_in_threadpool(
+        lambda: db.query(SafetyReport)
         .filter(SafetyReport.room_id == room.id, SafetyReport.status.in_(["open", "escalated"]))
         .count()
     )
@@ -253,126 +265,138 @@ async def _process_harmony_for_message(
         existing_safety_flags=open_safety_flags,
     )
 
-    ai_out: Optional[MessageOut] = None
-    if decision.decision_type == "ESCALATE":
-        room.is_frozen_for_safety = True
-        db.add(
-            SafetyReport(
-                reporter_user_id=acting_user_id,
-                room_id=room.id,
-                category="human_escalation",
-                severity="high",
-                description=f"Automated safety escalation triggered: {decision.reason}",
-                status="escalated",
+    def _finalize_harmony_sync():
+        ai_out_local: Optional[MessageOut] = None
+        if decision.decision_type == "ESCALATE":
+            room.is_frozen_for_safety = True
+            db.add(
+                SafetyReport(
+                    reporter_user_id=acting_user_id,
+                    room_id=room.id,
+                    category="human_escalation",
+                    severity="high",
+                    description=f"Automated safety escalation triggered: {decision.reason}",
+                    status="escalated",
+                )
             )
-        )
-        record_audit(
-            db,
-            action="harmony_safety_escalation",
-            target_type="room",
-            target_id=room.id,
-            actor_user_id=acting_user_id,
-            outcome="escalated",
-            details={"reason": decision.reason},
-        )
+            record_audit(
+                db,
+                action="harmony_safety_escalation",
+                target_type="room",
+                target_id=room.id,
+                actor_user_id=acting_user_id,
+                outcome="escalated",
+                details={"reason": decision.reason},
+            )
 
-    if decision.decision_type in ("RESPOND", "SUGGEST", "ESCALATE") and decision.message_text:
-        ai_msg = Message(
-            conversation_id=conv.id,
-            room_id=room.id,
-            sender_user_id=None,
-            sender_type="ai",
-            content=decision.message_text,
-            delivery_status="delivered",
-            metadata_json={
-                "intervention_id": intervention.id,
-                "decision_type": decision.decision_type,
-                "possible_emotion": decision.possible_emotion,
-                "confidence": decision.confidence,
-                "evidence": decision.evidence,
-                "alternative_interpretation": decision.alternative_interpretation,
-                "common_ground_candidates": decision.common_ground_candidates,
-                "selected_agents": decision.selected_agents,
-                "provider_used": decision.provider_used,
-                "model_used": decision.model_used,
-                "personality_mode": decision.personality_mode,
-                "personality_note": decision.personality_note,
-            },
-        )
-        db.add(ai_msg)
-        db.flush()
-        intervention.output_message_id = ai_msg.id
-        ai_out = serialize_message(db, ai_msg)
+        if decision.decision_type in ("RESPOND", "SUGGEST", "ESCALATE") and decision.message_text:
+            ai_msg = Message(
+                conversation_id=conv.id,
+                room_id=room.id,
+                sender_user_id=None,
+                sender_type="ai",
+                content=decision.message_text,
+                delivery_status="delivered",
+                metadata_json={
+                    "intervention_id": intervention.id,
+                    "decision_type": decision.decision_type,
+                    "possible_emotion": decision.possible_emotion,
+                    "confidence": decision.confidence,
+                    "evidence": decision.evidence,
+                    "alternative_interpretation": decision.alternative_interpretation,
+                    "common_ground_candidates": decision.common_ground_candidates,
+                    "selected_agents": decision.selected_agents,
+                    "provider_used": decision.provider_used,
+                    "model_used": decision.model_used,
+                    "personality_mode": decision.personality_mode,
+                    "personality_note": decision.personality_note,
+                },
+            )
+            db.add(ai_msg)
+            db.flush()
+            intervention.output_message_id = ai_msg.id
+            ai_out_local = serialize_message(db, ai_msg)
 
-    participant_ids = [
-        p.user_id
-        for p in db.query(RoomParticipant)
-        .filter(RoomParticipant.room_id == room.id, RoomParticipant.left_at.is_(None))
-        .all()
-    ]
-    db.commit()
+        pids = [
+            p.user_id
+            for p in db.query(RoomParticipant)
+            .filter(RoomParticipant.room_id == room.id, RoomParticipant.left_at.is_(None))
+            .all()
+        ]
+        db.commit()
+        p_trace = (intervention.trace_json or {}).get("personality") or {}
+        llm_u_local = p_trace.get("llm_understanding_snapshot")
+        return ai_out_local, pids, intervention.gate_route, intervention.id, room.id, room.room_type, conv.id, user_msg.id, user_msg.content, llm_u_local
+
+    ai_out, participant_ids, gate_route, iv_id, r_id, r_type, c_id, msg_id, msg_content, llm_u = await run_in_threadpool(
+        _finalize_harmony_sync
+    )
 
     async def _emit_to_room_and_users(event: Dict) -> None:
-        await ws_manager.broadcast_to_room(room.id, event)
+        await ws_manager.broadcast_to_room(r_id, event)
         for uid in participant_ids:
-            ws_manager.ensure_user_joined_room(uid, room.id)
+            ws_manager.ensure_user_joined_room(uid, r_id)
             await ws_manager.send_to_user(uid, event)
 
     # Broadcast AFTER db.commit() so any client refetch sees committed rows;
     # send to both room sockets and user sockets to avoid join_room race conditions.
     if ai_out is not None:
-        await _emit_to_room_and_users({"type": "message", "room_id": room.id, "message": ai_out.model_dump(mode="json")})
+        await _emit_to_room_and_users({"type": "message", "room_id": r_id, "message": ai_out.model_dump(mode="json")})
     else:
         await _emit_to_room_and_users(
             {
                 "type": "harmony_decision",
-                "room_id": room.id,
+                "room_id": r_id,
                 "decision_type": decision.decision_type,
                 "reason": decision.reason,
-                "intervention_id": intervention.id,
+                "intervention_id": iv_id,
             }
         )
     if decision.decision_type == "ESCALATE":
-        await _emit_to_room_and_users({"type": "safety_freeze", "room_id": room.id, "reason": decision.reason})
+        await _emit_to_room_and_users({"type": "safety_freeze", "room_id": r_id, "reason": decision.reason})
 
-    # Stage 1B Background Learning Path (post-commit, post-broadcast, idempotent, non-blocking!)
+    # Stage 1B Background Learning Path (post-commit, post-broadcast, idempotent, offloaded from event loop!)
     # Skipped on REJECT or ESCALATE to never learn from unauthorized or crisis messages.
-    bg_result = {"completed": False, "reason": f"skipped_gate_{intervention.gate_route.lower()}", "observations_added": 0}
-    if intervention.gate_route not in ("REJECT", "ESCALATE"):
-        p_trace = (intervention.trace_json or {}).get("personality") or {}
-        llm_u = p_trace.get("llm_understanding_snapshot")
+    def _run_learning_sync() -> Dict:
+        if gate_route in ("REJECT", "ESCALATE"):
+            return {"completed": False, "reason": f"skipped_gate_{gate_route.lower()}", "observations_added": 0}
         learn_db = SessionLocal()
         try:
-            bg_result = run_stage1b_background_learning(
+            return run_stage1b_background_learning(
                 learn_db,
-                room_id=room.id,
-                room_type=room.room_type,
-                conversation_id=conv.id,
+                room_id=r_id,
+                room_type=r_type,
+                conversation_id=c_id,
                 user_id=acting_user_id,
-                source_message_id=user_msg.id,
-                latest_message=user_msg.content,
+                source_message_id=msg_id,
+                latest_message=msg_content,
                 llm_understanding=llm_u if isinstance(llm_u, dict) else None,
             )
         except Exception as exc:
-            bg_result = {"completed": False, "reason": f"error:{type(exc).__name__}", "observations_added": 0}
             logger.warning("Post-response personality learning skipped (%s).", type(exc).__name__)
+            return {"completed": False, "reason": f"error:{type(exc).__name__}", "observations_added": 0}
         finally:
             learn_db.close()
 
+    bg_result = await asyncio.to_thread(_run_learning_sync)
+
     # Record honest background learning completion status inside AIIntervention.trace_json
-    try:
-        t_json = dict(intervention.trace_json or {})
-        p_json = dict(t_json.get("personality") or {})
-        p_json["background_learning"] = {
-            "completed": bool(bg_result.get("completed", False)),
-            "reason": str(bg_result.get("reason", "")),
-            "observations_added": int(bg_result.get("observations_added", 0)),
-        }
-        t_json["personality"] = p_json
-        intervention.trace_json = t_json
-        db.commit()
-    except Exception:
-        db.rollback()
+    def _record_bg_result_sync() -> None:
+        try:
+            t_json = dict(intervention.trace_json or {})
+            p_json = dict(t_json.get("personality") or {})
+            p_json["background_learning"] = {
+                "completed": bool(bg_result.get("completed", False)),
+                "reason": str(bg_result.get("reason", "")),
+                "observations_added": int(bg_result.get("observations_added", 0)),
+            }
+            t_json["personality"] = p_json
+            intervention.trace_json = t_json
+            db.commit()
+        except Exception:
+            db.rollback()
+
+    await run_in_threadpool(_record_bg_result_sync)
 
     return decision, intervention, ai_out
 
@@ -381,15 +405,19 @@ async def _run_harmony_background(room_id: str, conv_id: str, msg_id: str, actin
     db = SessionLocal()
     participant_ids = [acting_user_id]
     try:
-        room = db.query(Room).filter(Room.id == room_id).first()
-        conv = db.query(Conversation).filter(Conversation.id == conv_id).first()
-        user_msg = db.query(Message).filter(Message.id == msg_id).first()
-        participant_ids = [
-            p.user_id
-            for p in db.query(RoomParticipant)
-            .filter(RoomParticipant.room_id == room_id, RoomParticipant.left_at.is_(None))
-            .all()
-        ] or [acting_user_id]
+        def _load_bg_ctx():
+            r = db.query(Room).filter(Room.id == room_id).first()
+            c = db.query(Conversation).filter(Conversation.id == conv_id).first()
+            m = db.query(Message).filter(Message.id == msg_id).first()
+            pids = [
+                p.user_id
+                for p in db.query(RoomParticipant)
+                .filter(RoomParticipant.room_id == room_id, RoomParticipant.left_at.is_(None))
+                .all()
+            ] or [acting_user_id]
+            return r, c, m, pids
+
+        room, conv, user_msg, participant_ids = await run_in_threadpool(_load_bg_ctx)
         if room and conv and user_msg:
             await _process_harmony_for_message(
                 db,
@@ -401,7 +429,7 @@ async def _run_harmony_background(room_id: str, conv_id: str, msg_id: str, actin
     except Exception as exc:
         logger.exception("AI Harmony background processing failed for room=%s: %s", room_id, type(exc).__name__)
         try:
-            db.rollback()
+            await run_in_threadpool(db.rollback)
         except Exception:
             pass
         err_ev = {"type": "ai_error", "room_id": room_id, "detail": "Harmony could not respond right now. Please try again."}
@@ -409,7 +437,7 @@ async def _run_harmony_background(room_id: str, conv_id: str, msg_id: str, actin
         for uid in participant_ids:
             await ws_manager.send_to_user(uid, err_ev)
     finally:
-        db.close()
+        await run_in_threadpool(db.close)
         done_ev = {"type": "ai_thinking", "room_id": room_id, "thinking": False}
         await ws_manager.broadcast_to_room(room_id, done_ev)
         for uid in participant_ids:
@@ -423,84 +451,92 @@ async def send_room_message(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    room = require_room_access(db, room_id, current_user)
-    if room.is_frozen_for_safety:
-        raise HTTPException(
-            status_code=423,
-            detail="This conversation is paused for safety review. Please use the Safety & Support panel.",
-        )
-    if (room.metadata_json or {}).get("terminated"):
-        raise HTTPException(
-            status_code=409,
-            detail="This conversation has been terminated and is now read-only.",
-        )
+    def _save_user_message():
+        room = require_room_access(db, room_id, current_user)
+        if room.is_frozen_for_safety:
+            raise HTTPException(
+                status_code=423,
+                detail="This conversation is paused for safety review. Please use the Safety & Support panel.",
+            )
+        if (room.metadata_json or {}).get("terminated"):
+            raise HTTPException(
+                status_code=409,
+                detail="This conversation has been terminated and is now read-only.",
+            )
 
-    conv = db.query(Conversation).filter(Conversation.room_id == room.id).first()
-    if not conv:
-        raise HTTPException(status_code=404, detail="Conversation not found.")
+        conv = db.query(Conversation).filter(Conversation.room_id == room.id).first()
+        if not conv:
+            raise HTTPException(status_code=404, detail="Conversation not found.")
 
-    user_msg = Message(
-        conversation_id=conv.id,
-        room_id=room.id,
-        sender_user_id=current_user.id,
-        sender_type="user",
-        content=payload.content.strip(),
-        reply_to_id=payload.reply_to_id,
-        delivery_status="delivered",
+        user_msg = Message(
+            conversation_id=conv.id,
+            room_id=room.id,
+            sender_user_id=current_user.id,
+            sender_type="user",
+            content=payload.content.strip(),
+            reply_to_id=payload.reply_to_id,
+            delivery_status="delivered",
+        )
+        db.add(user_msg)
+        db.flush()
+
+        peers = (
+            db.query(RoomParticipant)
+            .filter(RoomParticipant.room_id == room.id, RoomParticipant.user_id != current_user.id, RoomParticipant.left_at.is_(None))
+            .all()
+        )
+        notif_payloads = []
+        peer_ids = []
+        for p in peers:
+            peer_ids.append(p.user_id)
+            notif = Notification(
+                user_id=p.user_id,
+                kind="message",
+                title=f"New message in {room.title}",
+                body=user_msg.content[:140],
+                link_url=f"/{'bridge' if room.room_type == 'bridge' else 'messages'}?room={room.id}",
+            )
+            db.add(notif)
+            notif_payloads.append((p.user_id, notif.title, notif.body))
+
+        # Commit human message & notifications FIRST so peers and REST calls have zero lag
+        room.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(user_msg)
+        user_out = serialize_message(db, user_msg)
+        return room, conv, user_msg, user_out, peer_ids, notif_payloads, room.id, conv.id, user_msg.id, bool(room.ai_enabled)
+
+    room, conv, user_msg, user_out, peer_ids, notif_payloads, r_id, c_id, msg_id, ai_enabled = await run_in_threadpool(
+        _save_user_message
     )
-    db.add(user_msg)
-    db.flush()
 
-    peers = (
-        db.query(RoomParticipant)
-        .filter(RoomParticipant.room_id == room.id, RoomParticipant.user_id != current_user.id, RoomParticipant.left_at.is_(None))
-        .all()
-    )
-    notif_payloads = []
-    for p in peers:
-        notif = Notification(
-            user_id=p.user_id,
-            kind="message",
-            title=f"New message in {room.title}",
-            body=user_msg.content[:140],
-            link_url=f"/{'bridge' if room.room_type == 'bridge' else 'messages'}?room={room.id}",
-        )
-        db.add(notif)
-        notif_payloads.append((p.user_id, notif.title, notif.body))
+    ws_manager.ensure_user_joined_room(current_user.id, r_id)
+    for pid in peer_ids:
+        ws_manager.ensure_user_joined_room(pid, r_id)
 
-    # Commit human message & notifications FIRST so peers and REST calls have zero lag
-    room.updated_at = datetime.now(timezone.utc)
-    db.commit()
-    db.refresh(user_msg)
-
-    ws_manager.ensure_user_joined_room(current_user.id, room.id)
-    for p in peers:
-        ws_manager.ensure_user_joined_room(p.user_id, room.id)
-
-    user_out = serialize_message(db, user_msg)
     await ws_manager.broadcast_to_room(
-        room.id,
-        {"type": "message", "room_id": room.id, "message": user_out.model_dump(mode="json")},
+        r_id,
+        {"type": "message", "room_id": r_id, "message": user_out.model_dump(mode="json")},
     )
     for uid, n_title, n_body in notif_payloads:
         await ws_manager.send_to_user(
             uid,
-            {"type": "notification", "kind": "message", "room_id": room.id, "title": n_title, "body": n_body},
+            {"type": "notification", "kind": "message", "room_id": r_id, "title": n_title, "body": n_body},
         )
 
     if payload.async_ai:
-        if room.ai_enabled:
+        if ai_enabled:
             await ws_manager.broadcast_to_room(
-                room.id,
-                {"type": "ai_thinking", "room_id": room.id, "thinking": True},
+                r_id,
+                {"type": "ai_thinking", "room_id": r_id, "thinking": True},
             )
-            asyncio.create_task(_run_harmony_background(room.id, conv.id, user_msg.id, current_user.id))
+            asyncio.create_task(_run_harmony_background(r_id, c_id, msg_id, current_user.id))
         return {
             "user_message": user_out.model_dump(mode="json"),
             "ai_message": None,
             "harmony_decision": None,
             "intervention_id": None,
-            "ai_pending": bool(room.ai_enabled),
+            "ai_pending": ai_enabled,
         }
 
     decision, intervention, ai_out = await _process_harmony_for_message(
@@ -525,24 +561,27 @@ async def edit_message(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    msg = db.query(Message).filter(Message.id == message_id).first()
-    if not msg:
-        raise HTTPException(status_code=404, detail="Message not found.")
-    require_room_access(db, msg.room_id, current_user)
-    if msg.sender_user_id != current_user.id:
-        raise HTTPException(status_code=403, detail="You can only edit your own messages.")
-    if msg.is_deleted:
-        raise HTTPException(status_code=400, detail="Cannot edit a deleted message.")
-    msg.content = payload.content.strip()
-    msg.is_edited = True
-    db.commit()
-    db.refresh(msg)
-    out = serialize_message(db, msg)
+    def _edit_sync():
+        msg = db.query(Message).filter(Message.id == message_id).first()
+        if not msg:
+            raise HTTPException(status_code=404, detail="Message not found.")
+        require_room_access(db, msg.room_id, current_user)
+        if msg.sender_user_id != current_user.id:
+            raise HTTPException(status_code=403, detail="You can only edit your own messages.")
+        if msg.is_deleted:
+            raise HTTPException(status_code=400, detail="Cannot edit a deleted message.")
+        msg.content = payload.content.strip()
+        msg.is_edited = True
+        db.commit()
+        db.refresh(msg)
+        return msg.room_id, serialize_message(db, msg)
+
+    room_id, out = await run_in_threadpool(_edit_sync)
     await ws_manager.broadcast_to_room(
-        msg.room_id,
+        room_id,
         {
             "type": "message_updated",
-            "room_id": msg.room_id,
+            "room_id": room_id,
             "change_kind": "edit",
             "actor_user_id": current_user.id,
             "message": out.model_dump(mode="json"),
@@ -557,22 +596,25 @@ async def delete_message(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    msg = db.query(Message).filter(Message.id == message_id).first()
-    if not msg:
-        raise HTTPException(status_code=404, detail="Message not found.")
-    require_room_access(db, msg.room_id, current_user)
-    if msg.sender_user_id != current_user.id:
-        raise HTTPException(status_code=403, detail="You can only delete your own messages.")
-    msg.is_deleted = True
-    msg.content = "[Message removed]"
-    db.commit()
-    db.refresh(msg)
-    out = serialize_message(db, msg)
+    def _delete_sync():
+        msg = db.query(Message).filter(Message.id == message_id).first()
+        if not msg:
+            raise HTTPException(status_code=404, detail="Message not found.")
+        require_room_access(db, msg.room_id, current_user)
+        if msg.sender_user_id != current_user.id:
+            raise HTTPException(status_code=403, detail="You can only delete your own messages.")
+        msg.is_deleted = True
+        msg.content = "[Message removed]"
+        db.commit()
+        db.refresh(msg)
+        return msg.room_id, serialize_message(db, msg)
+
+    room_id, out = await run_in_threadpool(_delete_sync)
     await ws_manager.broadcast_to_room(
-        msg.room_id,
+        room_id,
         {
             "type": "message_updated",
-            "room_id": msg.room_id,
+            "room_id": room_id,
             "change_kind": "delete",
             "actor_user_id": current_user.id,
             "message": out.model_dump(mode="json"),
@@ -588,31 +630,34 @@ async def toggle_reaction(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    msg = db.query(Message).filter(Message.id == message_id).first()
-    if not msg:
-        raise HTTPException(status_code=404, detail="Message not found.")
-    require_room_access(db, msg.room_id, current_user)
-    existing = (
-        db.query(MessageReaction)
-        .filter(
-            MessageReaction.message_id == message_id,
-            MessageReaction.user_id == current_user.id,
-            MessageReaction.emoji == payload.emoji,
+    def _toggle_sync():
+        msg = db.query(Message).filter(Message.id == message_id).first()
+        if not msg:
+            raise HTTPException(status_code=404, detail="Message not found.")
+        require_room_access(db, msg.room_id, current_user)
+        existing = (
+            db.query(MessageReaction)
+            .filter(
+                MessageReaction.message_id == message_id,
+                MessageReaction.user_id == current_user.id,
+                MessageReaction.emoji == payload.emoji,
+            )
+            .first()
         )
-        .first()
-    )
-    if existing:
-        db.delete(existing)
-    else:
-        db.add(MessageReaction(message_id=message_id, user_id=current_user.id, emoji=payload.emoji))
-    db.commit()
-    db.refresh(msg)
-    out = serialize_message(db, msg)
+        if existing:
+            db.delete(existing)
+        else:
+            db.add(MessageReaction(message_id=message_id, user_id=current_user.id, emoji=payload.emoji))
+        db.commit()
+        db.refresh(msg)
+        return msg.room_id, serialize_message(db, msg)
+
+    room_id, out = await run_in_threadpool(_toggle_sync)
     await ws_manager.broadcast_to_room(
-        msg.room_id,
+        room_id,
         {
             "type": "message_updated",
-            "room_id": msg.room_id,
+            "room_id": room_id,
             "change_kind": "reaction",
             "emoji": payload.emoji,
             "actor_user_id": current_user.id,
@@ -628,29 +673,35 @@ async def mark_room_read(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    require_room_access(db, room_id, current_user)
-    part = (
-        db.query(RoomParticipant)
-        .filter(RoomParticipant.room_id == room_id, RoomParticipant.user_id == current_user.id)
-        .first()
-    )
-    now = datetime.now(timezone.utc)
-    if part:
-        part.last_read_at = now
-    # Mark peer messages delivered->read if user permits read receipts
-    pref = db.query(UserPreference).filter(UserPreference.user_id == current_user.id).first()
-    if not pref or pref.allow_read_receipts:
-        (
-            db.query(Message)
-            .filter(Message.room_id == room_id, Message.sender_user_id != current_user.id, Message.delivery_status != "read")
-            .update({"delivery_status": "read"}, synchronize_session=False)
+    def _mark_read_sync():
+        require_room_access(db, room_id, current_user)
+        part = (
+            db.query(RoomParticipant)
+            .filter(RoomParticipant.room_id == room_id, RoomParticipant.user_id == current_user.id)
+            .first()
         )
+        now = datetime.now(timezone.utc)
+        if part:
+            part.last_read_at = now
+        # Mark peer messages delivered->read if user permits read receipts
+        pref = db.query(UserPreference).filter(UserPreference.user_id == current_user.id).first()
+        emit_receipt = not pref or pref.allow_read_receipts
+        if emit_receipt:
+            (
+                db.query(Message)
+                .filter(Message.room_id == room_id, Message.sender_user_id != current_user.id, Message.delivery_status != "read")
+                .update({"delivery_status": "read"}, synchronize_session=False)
+            )
+        db.commit()
+        return emit_receipt, now
+
+    emit_receipt, now = await run_in_threadpool(_mark_read_sync)
+    if emit_receipt:
         await ws_manager.broadcast_to_room(
             room_id,
             {"type": "read_receipt", "room_id": room_id, "user_id": current_user.id, "read_at": now.isoformat()},
             exclude_user_id=current_user.id,
         )
-    db.commit()
     return {"ok": True}
 
 
@@ -661,14 +712,18 @@ async def update_room_ai_setting(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    room = require_room_access(db, room_id, current_user)
-    room.ai_enabled = payload.ai_enabled
-    db.commit()
+    def _update_ai_sync():
+        room = require_room_access(db, room_id, current_user)
+        room.ai_enabled = payload.ai_enabled
+        db.commit()
+        return room.id, room.ai_enabled
+
+    r_id, ai_enabled = await run_in_threadpool(_update_ai_sync)
     await ws_manager.broadcast_to_room(
-        room.id,
-        {"type": "room_ai_updated", "room_id": room.id, "ai_enabled": room.ai_enabled, "actor_user_id": current_user.id},
+        r_id,
+        {"type": "room_ai_updated", "room_id": r_id, "ai_enabled": ai_enabled, "actor_user_id": current_user.id},
     )
-    return {"room_id": room.id, "ai_enabled": room.ai_enabled}
+    return {"room_id": r_id, "ai_enabled": ai_enabled}
 
 
 @router.post("/rooms/{room_id}/terminate")
@@ -679,43 +734,47 @@ async def terminate_room(
 ):
     from app.models.bridge import BridgeSession
 
-    room = require_room_access(db, room_id, current_user)
-    meta = dict(room.metadata_json or {})
-    meta["terminated"] = True
-    meta["terminated_at"] = datetime.now(timezone.utc).isoformat()
-    meta["terminated_by"] = current_user.id
-    room.metadata_json = meta
+    def _terminate_sync():
+        room = require_room_access(db, room_id, current_user)
+        meta = dict(room.metadata_json or {})
+        meta["terminated"] = True
+        meta["terminated_at"] = datetime.now(timezone.utc).isoformat()
+        meta["terminated_by"] = current_user.id
+        room.metadata_json = meta
 
-    bridge = db.query(BridgeSession).filter(BridgeSession.room_id == room.id).first()
-    if bridge:
-        bridge.status = "terminated"
-        bridge.concluded_at = datetime.now(timezone.utc)
+        bridge = db.query(BridgeSession).filter(BridgeSession.room_id == room.id).first()
+        if bridge:
+            bridge.status = "terminated"
+            bridge.concluded_at = datetime.now(timezone.utc)
 
-    prof = db.query(Profile).filter(Profile.user_id == current_user.id).first()
-    actor_name = prof.display_name if prof else current_user.username
-    conv = db.query(Conversation).filter(Conversation.room_id == room.id).first()
-    sys_out = None
-    if conv:
-        sys_msg = Message(
-            conversation_id=conv.id,
-            room_id=room.id,
-            sender_type="system",
-            content=f"Conversation ended by {actor_name}. This session is now closed and read-only.",
-            delivery_status="delivered",
-        )
-        db.add(sys_msg)
-        db.flush()
-        sys_out = serialize_message(db, sys_msg)
+        prof = db.query(Profile).filter(Profile.user_id == current_user.id).first()
+        actor_name = prof.display_name if prof else current_user.username
+        conv = db.query(Conversation).filter(Conversation.room_id == room.id).first()
+        sys_out = None
+        if conv:
+            sys_msg = Message(
+                conversation_id=conv.id,
+                room_id=room.id,
+                sender_type="system",
+                content=f"Conversation ended by {actor_name}. This session is now closed and read-only.",
+                delivery_status="delivered",
+            )
+            db.add(sys_msg)
+            db.flush()
+            sys_out = serialize_message(db, sys_msg)
 
-    record_audit(db, action="room_terminated", target_type="room", target_id=room.id, actor_user_id=current_user.id)
-    db.commit()
+        record_audit(db, action="room_terminated", target_type="room", target_id=room.id, actor_user_id=current_user.id)
+        db.commit()
+        return room.id, sys_out
+
+    r_id, sys_out = await run_in_threadpool(_terminate_sync)
     if sys_out:
         await ws_manager.broadcast_to_room(
-            room.id,
-            {"type": "message", "room_id": room.id, "message": sys_out.model_dump(mode="json")},
+            r_id,
+            {"type": "message", "room_id": r_id, "message": sys_out.model_dump(mode="json")},
         )
     await ws_manager.broadcast_to_room(
-        room.id,
-        {"type": "session_terminated", "room_id": room.id, "terminated_by": current_user.id, "actor_user_id": current_user.id},
+        r_id,
+        {"type": "session_terminated", "room_id": r_id, "terminated_by": current_user.id, "actor_user_id": current_user.id},
     )
-    return {"room_id": room.id, "is_terminated": True}
+    return {"room_id": r_id, "is_terminated": True}

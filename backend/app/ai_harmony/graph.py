@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, TypedDict
 
 from langgraph.graph import END, StateGraph
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.ai_harmony.agents import (
     run_communication_agent,
@@ -562,82 +563,86 @@ async def execute_harmony_pipeline(
     """
     Runs AI Harmony Stages 0-9 end-to-end via LangGraph and persists full execution trace.
     """
-    context = collect_stage1_context(
-        db,
-        room=room,
-        conversation=conversation,
-        acting_user_id=acting_user_id,
-    )
-    participants = (
-        db.query(RoomParticipant)
-        .filter(RoomParticipant.room_id == room.id, RoomParticipant.left_at.is_(None))
-        .all()
-    )
-    participant_ids = [p.user_id for p in participants]
-    acting_part = next((p for p in participants if p.user_id == acting_user_id), None)
-    user_ai_consent = bool(acting_part.ai_consent) if acting_part else False
+    def _prepare_harmony_state() -> tuple[HarmonyState, PersonalityContextBundle, str, str, str]:
+        context = collect_stage1_context(
+            db,
+            room=room,
+            conversation=conversation,
+            acting_user_id=acting_user_id,
+        )
+        participants = (
+            db.query(RoomParticipant)
+            .filter(RoomParticipant.room_id == room.id, RoomParticipant.left_at.is_(None))
+            .all()
+        )
+        participant_ids = [p.user_id for p in participants]
+        acting_part = next((p for p in participants if p.user_id == acting_user_id), None)
+        user_ai_consent = bool(acting_part.ai_consent) if acting_part else False
 
-    last_int = (
-        db.query(AIIntervention)
-        .filter(AIIntervention.room_id == room.id, AIIntervention.decision_type.in_(["RESPOND", "SUGGEST", "ESCALATE"]))
-        .order_by(AIIntervention.created_at.desc())
-        .first()
-    )
-    msgs_since = 0
-    if last_int:
-        msgs_since = (
-            db.query(Message)
-            .filter(
-                Message.conversation_id == conversation.id,
-                Message.sender_type == "user",
-                Message.created_at > last_int.created_at,
+        last_int = (
+            db.query(AIIntervention)
+            .filter(AIIntervention.room_id == room.id, AIIntervention.decision_type.in_(["RESPOND", "SUGGEST", "ESCALATE"]))
+            .order_by(AIIntervention.created_at.desc())
+            .first()
+        )
+        msgs_since = 0
+        if last_int:
+            msgs_since = (
+                db.query(Message)
+                .filter(
+                    Message.conversation_id == conversation.id,
+                    Message.sender_type == "user",
+                    Message.created_at > last_int.created_at,
+                )
+                .count()
             )
-            .count()
-        )
-    else:
-        msgs_since = (
-            db.query(Message)
-            .filter(Message.conversation_id == conversation.id, Message.sender_type == "user")
-            .count()
-        )
+        else:
+            msgs_since = (
+                db.query(Message)
+                .filter(Message.conversation_id == conversation.id, Message.sender_type == "user")
+                .count()
+            )
 
-    # Stage 1B Continuous Personality Orchestration — real-time read-only path (0 extra LLM calls)
-    stage1b_bundle = run_stage1b_realtime(
-        db,
-        room_type=room.room_type,
-        conversation_id=conversation.id,
-        acting_user_id=acting_user_id,
-        participant_ids=participant_ids,
-        latest_message=trigger_message.content,
-    )
-    if stage1b_bundle.forbidden_personality_tokens:
-        context["forbidden_personality_tokens"] = stage1b_bundle.forbidden_personality_tokens
+        # Stage 1B Continuous Personality Orchestration — real-time read-only path (0 extra LLM calls)
+        stage1b_bundle = run_stage1b_realtime(
+            db,
+            room_type=room.room_type,
+            conversation_id=conversation.id,
+            acting_user_id=acting_user_id,
+            participant_ids=participant_ids,
+            latest_message=trigger_message.content,
+        )
+        if stage1b_bundle.forbidden_personality_tokens:
+            context["forbidden_personality_tokens"] = stage1b_bundle.forbidden_personality_tokens
 
-    initial_state: HarmonyState = {
-        "latest_message": trigger_message.content,
-        "acting_user_id": acting_user_id,
-        "room_type": room.room_type,
-        "room_active": room.is_active,
-        "room_frozen": room.is_frozen_for_safety,
-        "ai_enabled": room.ai_enabled,
-        "participant_ids": participant_ids,
-        "user_ai_consent": user_ai_consent,
-        "last_intervention_at": last_int.created_at if last_int else None,
-        "messages_since_last_intervention": msgs_since,
-        "existing_safety_flags": existing_safety_flags,
-        "context": context,
-        "start_ts": time.monotonic(),
-        "retry_count": 0,
-        "total_tokens": 0,
-        "personality_bundle": stage1b_bundle,
-        "personality_policy": stage1b_bundle.policy,
-        "personality_signals_detected": [
-            {"key": s.signal_key, "evidence": s.evidence_value, "confidence": s.confidence, "level": s.dimension_level}
-            for s in stage1b_bundle.detected_signals
-        ],
-        "strategy_passed_to_llm": False,
-        "last_llm_understanding_dict": {},
-    }
+        init_state: HarmonyState = {
+            "latest_message": trigger_message.content,
+            "acting_user_id": acting_user_id,
+            "room_type": room.room_type,
+            "room_active": room.is_active,
+            "room_frozen": room.is_frozen_for_safety,
+            "ai_enabled": room.ai_enabled,
+            "participant_ids": participant_ids,
+            "user_ai_consent": user_ai_consent,
+            "last_intervention_at": last_int.created_at if last_int else None,
+            "messages_since_last_intervention": msgs_since,
+            "existing_safety_flags": existing_safety_flags,
+            "context": context,
+            "start_ts": time.monotonic(),
+            "retry_count": 0,
+            "total_tokens": 0,
+            "personality_bundle": stage1b_bundle,
+            "personality_policy": stage1b_bundle.policy,
+            "personality_signals_detected": [
+                {"key": s.signal_key, "evidence": s.evidence_value, "confidence": s.confidence, "level": s.dimension_level}
+                for s in stage1b_bundle.detected_signals
+            ],
+            "strategy_passed_to_llm": False,
+            "last_llm_understanding_dict": {},
+        }
+        return init_state, stage1b_bundle, room.id, conversation.id, trigger_message.id
+
+    initial_state, stage1b_bundle, r_id, c_id, m_id = await run_in_threadpool(_prepare_harmony_state)
 
     final_state = await HARMONY_GRAPH.ainvoke(initial_state)
     decision: HarmonyDecision = final_state["decision"]
@@ -646,94 +651,98 @@ async def execute_harmony_pipeline(
     final_bundle: PersonalityContextBundle = final_state.get("personality_bundle") or stage1b_bundle
     strategy_passed = bool(final_state.get("strategy_passed_to_llm", False))
 
-    # Stage 8/9: ALWAYS record privacy-safe execution visibility (never stores raw user message or PII!)
-    strategy_generated = bool(final_policy and final_policy.enabled and final_policy.mode in ("personalized", "adaptive"))
-    style_preview = final_policy.to_prompt_block() if (final_policy and strategy_passed) else ""
-    personality_trace: Dict[str, Any] = {
-        "engine_enabled": bool(get_settings().PERSONALITY_ENGINE_ENABLED),
-        "mode": final_policy.mode if final_policy else "disabled",
-        "effective_mode": final_policy.mode if final_policy else "disabled",
-        "inactive_reason": (final_policy.inactive_reason if final_policy else final_bundle.inactive_reason) or "",
-        "personalization_consent": bool(final_bundle.acting_user_consented_personalization),
-        "learning_consent": bool(final_bundle.acting_user_consented_learning),
-        "profile_loaded": bool(final_bundle.has_profile),
-        "profile_version": final_bundle.profile_version,
-        "strategy_generated": strategy_generated,
-        "strategy_passed_to_llm": strategy_passed,
-        "applied_to_prompt": bool(final_policy.applied_to_prompt) if final_policy else False,
-        "applied_to_intervention": bool(final_policy.applied_to_intervention) if final_policy else False,
-        "fallback_used": bool(final_policy.fallback_used) if final_policy else False,
-        "error": (final_policy.error_code if final_policy else final_bundle.error_code) or "",
-        "strategy_summary": final_policy.to_safe_summary() if (final_policy and final_policy.enabled) else {},
-        "style_block_preview": style_preview,
-        "signals_count": len(final_state.get("personality_signals_detected") or []),
-        "signals_detected": final_state.get("personality_signals_detected") or [],
-        "user_facing_note": final_policy.user_facing_note if final_policy else "",
-        "situational": final_policy.situational.model_dump() if (final_policy and final_policy.situational) else None,
-        "background_learning": {"completed": False, "reason": "pending", "observations_added": 0},
-        "llm_understanding_snapshot": final_state.get("last_llm_understanding_dict") or None,
-    }
+    def _persist_harmony_trace() -> AIIntervention:
+        # Stage 8/9: ALWAYS record privacy-safe execution visibility (never stores raw user message or PII!)
+        strategy_generated = bool(final_policy and final_policy.enabled and final_policy.mode in ("personalized", "adaptive"))
+        style_preview = final_policy.to_prompt_block() if (final_policy and strategy_passed) else ""
+        personality_trace: Dict[str, Any] = {
+            "engine_enabled": bool(get_settings().PERSONALITY_ENGINE_ENABLED),
+            "mode": final_policy.mode if final_policy else "disabled",
+            "effective_mode": final_policy.mode if final_policy else "disabled",
+            "inactive_reason": (final_policy.inactive_reason if final_policy else final_bundle.inactive_reason) or "",
+            "personalization_consent": bool(final_bundle.acting_user_consented_personalization),
+            "learning_consent": bool(final_bundle.acting_user_consented_learning),
+            "profile_loaded": bool(final_bundle.has_profile),
+            "profile_version": final_bundle.profile_version,
+            "strategy_generated": strategy_generated,
+            "strategy_passed_to_llm": strategy_passed,
+            "applied_to_prompt": bool(final_policy.applied_to_prompt) if final_policy else False,
+            "applied_to_intervention": bool(final_policy.applied_to_intervention) if final_policy else False,
+            "fallback_used": bool(final_policy.fallback_used) if final_policy else False,
+            "error": (final_policy.error_code if final_policy else final_bundle.error_code) or "",
+            "strategy_summary": final_policy.to_safe_summary() if (final_policy and final_policy.enabled) else {},
+            "style_block_preview": style_preview,
+            "signals_count": len(final_state.get("personality_signals_detected") or []),
+            "signals_detected": final_state.get("personality_signals_detected") or [],
+            "user_facing_note": final_policy.user_facing_note if final_policy else "",
+            "situational": final_policy.situational.model_dump() if (final_policy and final_policy.situational) else None,
+            "background_learning": {"completed": False, "reason": "pending", "observations_added": 0},
+            "llm_understanding_snapshot": final_state.get("last_llm_understanding_dict") or None,
+        }
 
-    intervention = AIIntervention(
-        room_id=room.id,
-        conversation_id=conversation.id,
-        trigger_message_id=trigger_message.id,
-        gate_route=gate.route,
-        decision_type=decision.decision_type,
-        reason=decision.reason,
-        possible_emotion=decision.possible_emotion,
-        confidence=decision.confidence,
-        evidence=decision.evidence,
-        alternative_interpretation=decision.alternative_interpretation,
-        recommended_action=decision.recommended_action,
-        provider_used=decision.provider_used,
-        model_used=decision.model_used,
-        latency_ms=decision.latency_ms,
-        token_count=decision.token_count,
-        retry_count=decision.retry_count,
-        validation_passed=decision.validation_passed,
-        selected_agents=decision.selected_agents,
-        trace_json={
-            "gate_signals": gate.signals,
-            "common_ground_candidates": decision.common_ground_candidates,
-            "suggested_agreement": decision.suggested_agreement,
-            "personality": personality_trace,
-        },
-    )
-    db.add(intervention)
-    db.flush()
+        intervention = AIIntervention(
+            room_id=r_id,
+            conversation_id=c_id,
+            trigger_message_id=m_id,
+            gate_route=gate.route,
+            decision_type=decision.decision_type,
+            reason=decision.reason,
+            possible_emotion=decision.possible_emotion,
+            confidence=decision.confidence,
+            evidence=decision.evidence,
+            alternative_interpretation=decision.alternative_interpretation,
+            recommended_action=decision.recommended_action,
+            provider_used=decision.provider_used,
+            model_used=decision.model_used,
+            latency_ms=decision.latency_ms,
+            token_count=decision.token_count,
+            retry_count=decision.retry_count,
+            validation_passed=decision.validation_passed,
+            selected_agents=decision.selected_agents,
+            trace_json={
+                "gate_signals": gate.signals,
+                "common_ground_candidates": decision.common_ground_candidates,
+                "suggested_agreement": decision.suggested_agreement,
+                "personality": personality_trace,
+            },
+        )
+        db.add(intervention)
+        db.flush()
 
-    for ex in final_state.get("executions", []):
-        db.add(
-            AgentExecution(
-                intervention_id=intervention.id,
-                agent_name=ex["agent_name"],
-                stage=ex["stage"],
-                status=ex["status"],
-                output_json=ex["output_json"],
-                confidence=ex["confidence"],
-                duration_ms=ex["duration_ms"],
+        for ex in final_state.get("executions", []):
+            db.add(
+                AgentExecution(
+                    intervention_id=intervention.id,
+                    agent_name=ex["agent_name"],
+                    stage=ex["stage"],
+                    status=ex["status"],
+                    output_json=ex["output_json"],
+                    confidence=ex["confidence"],
+                    duration_ms=ex["duration_ms"],
+                )
             )
-        )
-    for msg in final_state.get("agent_messages", []):
-        db.add(
-            AgentMessage(
-                intervention_id=intervention.id,
-                from_agent=msg["from_agent"],
-                to_agent=msg["to_agent"],
-                message_type=msg["message_type"],
-                payload_json=msg["payload_json"],
+        for msg in final_state.get("agent_messages", []):
+            db.add(
+                AgentMessage(
+                    intervention_id=intervention.id,
+                    from_agent=msg["from_agent"],
+                    to_agent=msg["to_agent"],
+                    message_type=msg["message_type"],
+                    payload_json=msg["payload_json"],
+                )
             )
-        )
-    for t in final_state.get("tasks", []):
-        db.add(
-            Task(
-                intervention_id=intervention.id,
-                assigned_agent=t["assigned_agent"],
-                objective=t["objective"],
-                status=t["status"],
+        for t in final_state.get("tasks", []):
+            db.add(
+                Task(
+                    intervention_id=intervention.id,
+                    assigned_agent=t["assigned_agent"],
+                    objective=t["objective"],
+                    status=t["status"],
+                )
             )
-        )
 
-    db.flush()
+        db.flush()
+        return intervention
+
+    intervention = await run_in_threadpool(_persist_harmony_trace)
     return decision, intervention

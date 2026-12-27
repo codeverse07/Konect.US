@@ -1,9 +1,12 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
+from typing import Any, Dict, List, Tuple
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import (
     check_login_lockout,
@@ -162,11 +165,26 @@ def _issue_and_send_verification(db: Session, *, user: User, display_name: str) 
     return sent_email, raw_token
 
 
-async def _notify_admins_pending_approval(db: Session, *, inv: AdminInvite, candidate_user: User) -> None:
+_background_email_tasks: set[asyncio.Task] = set()
+
+
+def _prepare_admin_pending_notifications(
+    db: Session,
+    *,
+    inv: AdminInvite,
+    candidate_user: User,
+) -> Tuple[List[Tuple[str, Dict[str, Any]]], List[Dict[str, Any]]]:
+    """Creates in-app notifications inside the current DB transaction and returns WS/email payloads to dispatch post-commit."""
     cand_name = inv.candidate_name or candidate_user.email
     current_settings = get_settings()
     admin_url = f"{current_settings.FRONTEND_URL.rstrip('/')}/admin"
-    admins = db.query(User).filter(User.is_admin.is_(True), User.is_active.is_(True), User.is_deleted.is_(False)).all()
+    admins = (
+        db.query(User)
+        .filter(User.is_admin.is_(True), User.is_active.is_(True), User.is_deleted.is_(False))
+        .all()
+    )
+    ws_events: List[Tuple[str, Dict[str, Any]]] = []
+    email_jobs: List[Dict[str, Any]] = []
     for adm in admins:
         notif = Notification(
             user_id=adm.id,
@@ -176,42 +194,90 @@ async def _notify_admins_pending_approval(db: Session, *, inv: AdminInvite, cand
             link_url="/admin",
         )
         db.add(notif)
-        await ws_manager.send_to_user(
-            adm.id,
-            {
-                "type": "notification",
-                "kind": "invitation",
-                "title": notif.title,
-                "body": notif.body,
-                "admin_invite_id": inv.id,
-            },
+        ws_events.append(
+            (
+                adm.id,
+                {
+                    "type": "notification",
+                    "kind": "invitation",
+                    "title": notif.title,
+                    "body": notif.body,
+                    "admin_invite_id": inv.id,
+                },
+            )
         )
         adm_prof = db.query(Profile).filter(Profile.user_id == adm.id).first()
         adm_greet = adm_prof.display_name if adm_prof and adm_prof.display_name else "Administrator"
-        text_notice = (
-            f"Hi {adm_greet},\n\n"
-            f"{cand_name} ({candidate_user.email}) has verified their email address and is awaiting approval in the Konect.US Admin Console.\n\n"
-            f"Review in Admin Console:\n{admin_url}\n"
+        email_jobs.append(
+            {
+                "to_email": adm.email,
+                "adm_greet": adm_greet,
+                "cand_name": cand_name,
+                "candidate_email": candidate_user.email,
+                "admin_url": admin_url,
+                "inv_id": inv.id,
+                "adm_id": adm.id,
+                "candidate_user_id": candidate_user.id,
+            }
         )
-        html_notice = render_transactional_html(
-            greeting=f"Hi {adm_greet},",
-            intro=f"{cand_name} ({candidate_user.email}) has verified their email address and is ready in the Admin Console to be approved or cancelled.",
-            action_label="Review in Admin Console",
-            action_url=admin_url,
-            footer_note="You are receiving this notice because you are an active Konect.US Administrator.",
-        )
-        try:
-            email_res = send_transactional_email_detailed(
-                adm.email,
-                "Konect.US: Admin Onboarding Ready for Approval",
-                text_notice,
-                html_body=html_notice,
-                category="admin_pending_notify",
-                idempotency_key=f"adm-pending-{inv.id}-{adm.id}",
+    return ws_events, email_jobs
+
+
+def _send_admin_pending_emails_sync(bind, email_jobs: List[Dict[str, Any]]) -> None:
+    """Runs blocking email delivery and audit logging in a worker thread with an isolated DB session."""
+    if not email_jobs:
+        return
+    AuditSession = sessionmaker(autocommit=False, autoflush=False, bind=bind, future=True)
+    audit_db = AuditSession()
+    try:
+        for job in email_jobs:
+            text_notice = (
+                f"Hi {job['adm_greet']},\n\n"
+                f"{job['cand_name']} ({job['candidate_email']}) has verified their email address and is awaiting approval in the Konect.US Admin Console.\n\n"
+                f"Review in Admin Console:\n{job['admin_url']}\n"
             )
-            record_email_audit(db, category="admin_pending_notify", result=email_res, actor_user_id=candidate_user.id)
+            html_notice = render_transactional_html(
+                greeting=f"Hi {job['adm_greet']},",
+                intro=f"{job['cand_name']} ({job['candidate_email']}) has verified their email address and is ready in the Admin Console to be approved or cancelled.",
+                action_label="Review in Admin Console",
+                action_url=job["admin_url"],
+                footer_note="You are receiving this notice because you are an active Konect.US Administrator.",
+            )
+            try:
+                email_res = send_transactional_email_detailed(
+                    job["to_email"],
+                    "Konect.US: Admin Onboarding Ready for Approval",
+                    text_notice,
+                    html_body=html_notice,
+                    category="admin_pending_notify",
+                    idempotency_key=f"adm-pending-{job['inv_id']}-{job['adm_id']}",
+                )
+                record_email_audit(
+                    audit_db,
+                    category="admin_pending_notify",
+                    result=email_res,
+                    actor_user_id=job["candidate_user_id"],
+                )
+            except Exception as exc:
+                audit_db.rollback()
+                logger.error("Unexpected error sending admin onboarding alert: %s", type(exc).__name__)
+    finally:
+        audit_db.close()
+
+
+def _schedule_admin_pending_emails(bind, email_jobs: List[Dict[str, Any]]) -> None:
+    if not email_jobs:
+        return
+
+    async def _runner() -> None:
+        try:
+            await asyncio.to_thread(_send_admin_pending_emails_sync, bind, email_jobs)
         except Exception as exc:
-            logger.error("Unexpected error sending admin onboarding alert: %s", type(exc).__name__)
+            logger.error("Background admin notification dispatch failed: %s", type(exc).__name__)
+
+    task = asyncio.create_task(_runner())
+    _background_email_tasks.add(task)
+    task.add_done_callback(_background_email_tasks.discard)
 
 
 @router.post("/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
@@ -378,10 +444,11 @@ def resend_verification(payload: ResendVerificationRequest, request: Request, db
     }
 
 
-@router.post("/verify-email")
-async def verify_email(payload: VerifyEmailRequest, request: Request, db: Session = Depends(get_db)):
-    check_verify_rate_limit(request)
-    thash = hash_token(payload.token.strip())
+def _verify_email_db_work(
+    raw_token: str,
+    db: Session,
+) -> Tuple[Dict[str, Any], List[Tuple[str, Dict[str, Any]]], List[Dict[str, Any]]]:
+    thash = hash_token(raw_token.strip())
     now = datetime.now(timezone.utc)
 
     # 1. Primary path: staged PendingRegistration -> atomically promote into real verified User
@@ -456,7 +523,7 @@ async def verify_email(payload: VerifyEmailRequest, request: Request, db: Sessio
                 db.flush()
 
             db.delete(pending)
-            await _notify_admins_pending_approval(db, inv=inv, candidate_user=candidate_user)
+            ws_events, email_jobs = _prepare_admin_pending_notifications(db, inv=inv, candidate_user=candidate_user)
             record_audit(
                 db,
                 action="admin_onboard_verified",
@@ -472,11 +539,15 @@ async def verify_email(payload: VerifyEmailRequest, request: Request, db: Sessio
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Please use another email. This email is already registered.",
                 )
-            return {
-                "verified": True,
-                "admin_pending_approval": True,
-                "message": "Email verified. Existing administrators have been notified to approve or cancel your onboarding.",
-            }
+            return (
+                {
+                    "verified": True,
+                    "admin_pending_approval": True,
+                    "message": "Email verified. Existing administrators have been notified to approve or cancel your onboarding.",
+                },
+                ws_events,
+                email_jobs,
+            )
 
         # Standard user promotion: check uniqueness & admin email guards before committing real User
         if (
@@ -525,11 +596,15 @@ async def verify_email(payload: VerifyEmailRequest, request: Request, db: Sessio
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Email or username is already registered.",
             )
-        return {
-            "verified": True,
-            "admin_pending_approval": False,
-            "message": "Email verified successfully.",
-        }
+        return (
+            {
+                "verified": True,
+                "admin_pending_approval": False,
+                "message": "Email verified successfully.",
+            },
+            [],
+            [],
+        )
 
     # 2. Legacy fallback: verify any pre-migration unverified User via AuthToken
     rec = (
@@ -563,23 +638,39 @@ async def verify_email(payload: VerifyEmailRequest, request: Request, db: Sessio
         .first()
     )
     is_admin_candidate = False
+    ws_events: List[Tuple[str, Dict[str, Any]]] = []
+    email_jobs: List[Dict[str, Any]] = []
     if pending_inv:
         is_admin_candidate = True
         pending_inv.candidate_user_id = user.id
         pending_inv.status = "pending_approval"
-        await _notify_admins_pending_approval(db, inv=pending_inv, candidate_user=user)
+        ws_events, email_jobs = _prepare_admin_pending_notifications(db, inv=pending_inv, candidate_user=user)
 
     record_audit(db, action="email_verified", target_type="user", target_id=user.id, actor_user_id=user.id)
     db.commit()
-    return {
-        "verified": True,
-        "admin_pending_approval": is_admin_candidate,
-        "message": (
-            "Email verified. Existing administrators have been notified to approve or cancel your onboarding."
-            if is_admin_candidate
-            else "Email verified successfully."
-        ),
-    }
+    return (
+        {
+            "verified": True,
+            "admin_pending_approval": is_admin_candidate,
+            "message": (
+                "Email verified. Existing administrators have been notified to approve or cancel your onboarding."
+                if is_admin_candidate
+                else "Email verified successfully."
+            ),
+        },
+        ws_events,
+        email_jobs,
+    )
+
+
+@router.post("/verify-email")
+async def verify_email(payload: VerifyEmailRequest, request: Request, db: Session = Depends(get_db)):
+    check_verify_rate_limit(request)
+    result, ws_events, email_jobs = await run_in_threadpool(_verify_email_db_work, payload.token, db)
+    for adm_id, event in ws_events:
+        await ws_manager.send_to_user(adm_id, event)
+    _schedule_admin_pending_emails(db.get_bind(), email_jobs)
+    return result
 
 
 @router.post("/login", response_model=TokenResponse)

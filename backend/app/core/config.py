@@ -16,6 +16,11 @@ class Settings(BaseSettings):
     SEED_DEMO_DATA: bool = False
 
     DATABASE_URL: str = "sqlite:///./konect_us.db"
+    DB_CONNECT_TIMEOUT_SECONDS: int = 10
+    DB_STARTUP_MAX_RETRIES: int = 5
+    DB_STARTUP_RETRY_DELAY_SECONDS: float = 2.0
+    # Disable psycopg3 prepared statements by default so pooled PostgreSQL (e.g. Neon PgBouncer) never hits DuplicatePreparedStatement
+    DB_DISABLE_PREPARED_STATEMENTS: bool = True
 
     SECRET_KEY: str = "dev-change-me-to-a-long-random-secret-key-at-least-32-chars"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 120

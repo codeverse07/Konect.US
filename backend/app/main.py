@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 import logging
 from pathlib import Path
@@ -9,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api import admin, auth, bridge, harmony, messaging, notifications, personality, safety, sanctuary, users, webhooks, ws
 from app.core.config import get_settings
-from app.core.database import Base, SessionLocal, engine
+from app.core.database import Base, SessionLocal, engine, is_sqlite, wait_for_db
 from app.core.security import hash_password
 from app.models.user import Profile, User, UserPreference
 from app.seed import seed_demo_data
@@ -47,6 +48,26 @@ def ensure_root_admin(db) -> None:
     db.commit()
 
 
+def _run_startup_db_tasks(log: logging.Logger) -> None:
+    current_settings = get_settings()
+    wait_for_db(engine)
+
+    # In production and PostgreSQL environments, Alembic owns schema migrations exclusively.
+    if not current_settings.is_production and is_sqlite:
+        Base.metadata.create_all(bind=engine)
+    else:
+        log.info("Skipping Base.metadata.create_all(); schema is managed by Alembic.")
+
+    db = SessionLocal()
+    try:
+        ensure_root_admin(db)
+        auth.purge_expired_pending_registrations(db)
+        if current_settings.SEED_DEMO_DATA:
+            seed_demo_data(db)
+    finally:
+        db.close()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     email_cfg = get_settings().validate_email_configuration()
@@ -55,15 +76,7 @@ async def lifespan(app: FastAPI):
     for w in email_cfg["warnings"]:
         log.warning("Email configuration warning: %s", w)
 
-    Base.metadata.create_all(bind=engine)
-    db = SessionLocal()
-    try:
-        ensure_root_admin(db)
-        auth.purge_expired_pending_registrations(db)
-        if settings.SEED_DEMO_DATA:
-            seed_demo_data(db)
-    finally:
-        db.close()
+    await asyncio.to_thread(_run_startup_db_tasks, log)
     yield
 
 
@@ -278,20 +291,21 @@ app.include_router(ws.router)
 
 
 @app.get("/api/health", tags=["Health"])
-async def health_check():
+def health_check():
     from app.ai_harmony.personality.engine import get_feature_flags_snapshot
     from app.ai_harmony.providers import provider_router
     from app.core.database import engine
 
-    llm_stat = await provider_router.status()
+    current_settings = get_settings()
+    llm_stat = provider_router.status_snapshot()
     p_flags = get_feature_flags_snapshot()
     return {
         "status": "ok",
-        "app": settings.APP_NAME,
-        "env": settings.APP_ENV,
+        "app": current_settings.APP_NAME,
+        "env": current_settings.APP_ENV,
         "database_dialect": engine.dialect.name,
-        "demo_accounts_enabled": settings.SEED_DEMO_DATA,
-        "llm_provider": settings.LLM_PROVIDER,
+        "demo_accounts_enabled": current_settings.SEED_DEMO_DATA,
+        "llm_provider": current_settings.LLM_PROVIDER,
         "active_llm_provider": llm_stat["active_provider"],
         "active_llm_model": llm_stat["active_model"],
         "active_llm_base_url": llm_stat.get("active_base_url", ""),
