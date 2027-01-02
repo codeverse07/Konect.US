@@ -432,7 +432,7 @@ export const AuthPage: React.FC = () => {
             </h1>
 
             <p className="max-w-md text-[15.5px] leading-[1.55] text-[var(--text-secondary)]">
-              Konect.US is a private space to talk, reflect and grow — with Harmony by your side.
+              Konect.US is a private space to talk, reflect and grow — with NIA (Namastey Intelligence Assistant) by your side.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -500,7 +500,7 @@ export const AuthPage: React.FC = () => {
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className="font-semibold text-[var(--text-primary)]">Harmony</span>
+                    <span className="font-semibold text-[var(--text-primary)]">NIA</span>
                     <span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-[9.5px] font-semibold text-accent-harmony">
                       {slide.badge}
                     </span>

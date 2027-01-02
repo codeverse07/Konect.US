@@ -10,6 +10,7 @@ import {
   Mic,
   MicOff,
   Pause,
+  Pencil,
   PhoneCall,
   Play,
   PowerOff,
@@ -29,8 +30,9 @@ import { useToast } from "../../context/ToastContext";
 import { useWS } from "../../context/WebSocketContext";
 import { useVoiceHarmony } from "../../lib/useVoiceHarmony";
 import { playNotificationSound } from "../../lib/soundEffects";
-import { formatChatTime } from "../../lib/dateUtils";
+import { formatChatTime, parseUtcDate } from "../../lib/dateUtils";
 import { HarmonyWorkingAnimation, VoiceHarmonyOverlay } from "./VoiceHarmonyOverlay";
+import { InlineTitleEditor } from "./InlineTitleEditor";
 
 interface ParticipantBadge {
   user_id: string;
@@ -50,6 +52,8 @@ interface ChatWorkspaceProps {
   onBackMobile?: () => void;
   onInviteClick?: () => void;
   onTerminate?: () => Promise<void> | void;
+  onTitleChanged?: (newTitle: string) => void;
+  allowRename?: boolean;
   placeholder?: string;
   hideAiToggle?: boolean;
   autoOpenVoice?: boolean;
@@ -58,6 +62,8 @@ interface ChatWorkspaceProps {
 
 const QUICK_REACTIONS = ["👍", "🙏", "💡", "🤝"];
 const COMPOSER_EMOJIS = ["😊", "🙏", "🧡", "💡", "🤝", "✨", "💬", "👍"];
+const NIA_VOICE_WELCOME =
+  "Welcome to NIA, your Namastey Intelligence Assistant. Take your time — whenever you're ready, tell me what's on your mind.";
 
 interface MessageRowProps {
   m: Message;
@@ -123,7 +129,7 @@ const MessageRow = React.memo<MessageRowProps>(
 
           <div className="min-w-0 space-y-1">
             <div className="rounded-[20px] rounded-tl-[6px] bubble-ai px-4 py-2.5 text-[14px] leading-[1.55] text-[var(--text-primary)]">
-              <p className="whitespace-pre-line">{m.content.replace(/^@harmony\s*/i, "")}</p>
+              <p className="whitespace-pre-line">{m.content.replace(/^@(nia|harmony)\s*/i, "")}</p>
 
               {meta.common_ground_candidates?.length > 0 && (
                 <div className="mt-2.5 rounded-xl bg-black/[0.04] dark:bg-white/[0.06] px-3 py-2 text-xs space-y-1">
@@ -139,8 +145,11 @@ const MessageRow = React.memo<MessageRowProps>(
 
             {/* Subtle understated chat metadata row (no bulky divider card footer!) */}
             <div className="flex flex-wrap items-center gap-2 px-1.5 text-[10.5px] text-[var(--text-muted)]">
-              <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-accent-harmony">
-                Harmony AI
+              <span
+                className="inline-flex items-center gap-1 rounded-full bg-violet-500/15 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-accent-harmony"
+                title="Namastey Intelligence Assistant"
+              >
+                NIA
               </span>
               <span>·</span>
               <span>{formatChatTime(m.created_at)}</span>
@@ -321,6 +330,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onBackMobile,
   onInviteClick,
   onTerminate,
+  onTitleChanged,
+  allowRename = false,
   placeholder = "Message...",
   hideAiToggle = false,
   autoOpenVoice = false,
@@ -332,6 +343,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const {
     supported: voiceSupported,
     listening: voiceListening,
+    waitingToSubmit: voiceWaitingToSubmit,
     speaking: voiceSpeaking,
     autoSpeak: voiceAutoSpeak,
     setAutoSpeak: setVoiceAutoSpeak,
@@ -373,6 +385,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [feedbackSent, setFeedbackSent] = useState<Record<string, string>>({});
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [displayTitle, setDisplayTitle] = useState(title);
+  const [editingTitle, setEditingTitle] = useState(false);
+
+  const onTitleChangedRef = useRef(onTitleChanged);
+  onTitleChangedRef.current = onTitleChanged;
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -382,14 +399,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const lastTypingSentRef = useRef(0);
   const aiFallbackTimersRef = useRef<number[]>([]);
   const aiResolvedRef = useRef(true);
+  const aiEnabledRef = useRef(initialAiEnabled);
+  const loadMessagesRef = useRef<(silent?: boolean) => Promise<void>>(async () => {});
   const voiceOverlayOpenRef = useRef(voiceOverlayOpen);
   const autoSpeakRef = useRef(voiceAutoSpeak);
   const pausedByUserRef = useRef(false);
   const fatalVoiceErrorRef = useRef(false);
   const lastSpokenAiMsgIdRef = useRef<string>("");
   const pendingOptimisticIdsRef = useRef<Set<string>>(new Set());
-  const initialDraftSentForRef = useRef<string>("");
   const autoVoiceHandledRef = useRef<string>("");
+  const voiceWelcomedRoomRef = useRef<string>("");
   const startVoiceTurnRef = useRef<() => void>(() => {});
   const autoResumeVoiceRef = useRef<number | undefined>(undefined);
 
@@ -421,7 +440,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   }, [voiceFatalError]);
 
   useEffect(() => {
+    aiEnabledRef.current = aiEnabled;
+  }, [aiEnabled]);
+
+  useEffect(() => {
     setAiEnabled(initialAiEnabled);
+    aiEnabledRef.current = initialAiEnabled;
     setAiStateLabel(initialAiEnabled ? "active" : "paused");
   }, [initialAiEnabled, roomId]);
 
@@ -429,10 +453,54 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setIsTerminated(terminated);
   }, [terminated, roomId]);
 
+  useEffect(() => {
+    setDisplayTitle(title);
+    setEditingTitle(false);
+  }, [title, roomId]);
+
   const clearAiFallbackTimers = useCallback(() => {
     aiFallbackTimersRef.current.forEach((t) => window.clearTimeout(t));
     aiFallbackTimersRef.current = [];
   }, []);
+
+  const scheduleAiFallbackPolls = useCallback(() => {
+    clearAiFallbackTimers();
+    // Resilient polling guarantees AI replies always appear even if a WebSocket frame drops or connects late.
+    const delays = [800, 2000, 4000, 7000, 12000, 20000];
+    delays.forEach((ms, idx) => {
+      const timer = window.setTimeout(() => {
+        if (aiResolvedRef.current) return;
+        const p = loadMessagesRef.current(true);
+        if (idx === delays.length - 1) {
+          void p.finally(() => {
+            if (!aiResolvedRef.current) {
+              aiResolvedRef.current = true;
+              setAiThinking(false);
+              if (voiceOverlayOpenRef.current) {
+                scheduleVoiceResume();
+              }
+            }
+          });
+        }
+      }, ms);
+      aiFallbackTimersRef.current.push(timer);
+    });
+  }, [clearAiFallbackTimers, scheduleVoiceResume]);
+
+  const speakAiReply = useCallback(
+    (msgId: string, content: string) => {
+      if (lastSpokenAiMsgIdRef.current === msgId) return;
+      lastSpokenAiMsgIdRef.current = msgId;
+      // Stop microphone before speaking aloud so Harmony never hears and re-sends its own voice.
+      stopListening(true);
+      if (autoSpeakRef.current) {
+        speakText(content, scheduleVoiceResume);
+      } else {
+        scheduleVoiceResume();
+      }
+    },
+    [scheduleVoiceResume, speakText, stopListening]
+  );
 
   const loadMessages = useCallback(async (silent = false) => {
     const seq = ++loadSeqRef.current;
@@ -444,18 +512,32 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       const data = await api.get<Message[]>(`/api/messaging/rooms/${roomId}/messages`);
       if (seq !== loadSeqRef.current) return;
       setMessages(data);
-      if (silent && !aiResolvedRef.current && voiceOverlayOpenRef.current) {
-        const latestAi = [...data].reverse().find((m) => m.sender_type === "ai");
-        if (latestAi && latestAi.id !== lastSpokenAiMsgIdRef.current) {
+
+      const lastNonSystem = [...data].reverse().find((m) => m.sender_type !== "system");
+      if (silent && !aiResolvedRef.current) {
+        if (lastNonSystem && lastNonSystem.sender_type === "ai") {
           aiResolvedRef.current = true;
           clearAiFallbackTimers();
           setAiThinking(false);
-          lastSpokenAiMsgIdRef.current = latestAi.id;
-          if (autoSpeakRef.current) {
-            speakText(latestAi.content, scheduleVoiceResume);
-          } else {
-            scheduleVoiceResume();
+          setAiStateLabel("active");
+          if (voiceOverlayOpenRef.current) {
+            speakAiReply(lastNonSystem.id, lastNonSystem.content);
           }
+        }
+      } else if (
+        !silent &&
+        hideAiToggle &&
+        aiEnabledRef.current &&
+        !frozen &&
+        !terminated &&
+        lastNonSystem &&
+        lastNonSystem.sender_type === "user"
+      ) {
+        const ts = parseUtcDate(lastNonSystem.created_at)?.getTime() ?? 0;
+        if (ts > 0 && Date.now() - ts < 90000) {
+          aiResolvedRef.current = false;
+          setAiThinking(true);
+          scheduleAiFallbackPolls();
         }
       }
       api.post(`/api/messaging/rooms/${roomId}/read`).catch(() => {});
@@ -465,7 +547,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     } finally {
       if (seq === loadSeqRef.current && !silent) setLoading(false);
     }
-  }, [clearAiFallbackTimers, roomId, scheduleVoiceResume, speakText]);
+  }, [clearAiFallbackTimers, frozen, hideAiToggle, roomId, scheduleAiFallbackPolls, speakAiReply, terminated]);
+
+  useEffect(() => {
+    loadMessagesRef.current = loadMessages;
+  }, [loadMessages]);
 
   // O(1) reply parent lookup map (eliminates O(N^2) messages.find inside render!)
   const messagesById = useMemo(() => {
@@ -512,9 +598,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         aiResolvedRef.current = true;
         clearAiFallbackTimers();
         setAiThinking(false);
-        const detail = ev.detail || "Harmony could not respond right now.";
+        const detail = ev.detail || "NIA could not respond right now.";
         setErrorMsg(detail);
         if (voiceOverlayOpenRef.current && autoSpeakRef.current) {
+          stopListening(true);
           speakText(detail, scheduleVoiceResume);
         }
         return;
@@ -544,13 +631,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           clearAiFallbackTimers();
           setAiThinking(false);
           setAiStateLabel("active");
-          if (voiceOverlayOpenRef.current && lastSpokenAiMsgIdRef.current !== incoming.id) {
-            lastSpokenAiMsgIdRef.current = incoming.id;
-            if (autoSpeakRef.current) {
-              speakText(incoming.content, scheduleVoiceResume);
-            } else {
-              scheduleVoiceResume();
-            }
+          if (voiceOverlayOpenRef.current) {
+            speakAiReply(incoming.id, incoming.content);
           }
         }
       } else if (ev.type === "message_updated" && ev.message) {
@@ -571,6 +653,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       } else if (ev.type === "room_ai_updated") {
         setAiEnabled(!!ev.ai_enabled);
         setAiStateLabel(ev.ai_enabled ? "active" : "paused");
+      } else if (ev.type === "room_title_updated" && typeof ev.title === "string" && ev.title.trim()) {
+        setDisplayTitle(ev.title);
+        onTitleChangedRef.current?.(ev.title);
       } else if (ev.type === "harmony_decision") {
         aiResolvedRef.current = true;
         clearAiFallbackTimers();
@@ -687,37 +772,19 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             prev.some((m) => m.id === res.ai_message.id) ? prev : [...prev, res.ai_message]
           );
           setAiStateLabel("active");
-          if (
-            (speakReplyIfVoice || voiceOverlayOpenRef.current) &&
-            lastSpokenAiMsgIdRef.current !== res.ai_message.id
-          ) {
-            lastSpokenAiMsgIdRef.current = res.ai_message.id;
-            if (autoSpeakRef.current) {
-              speakText(res.ai_message.content, scheduleVoiceResume);
-            } else if (voiceOverlayOpenRef.current) {
-              scheduleVoiceResume();
-            }
+          if (speakReplyIfVoice || voiceOverlayOpenRef.current) {
+            speakAiReply(res.ai_message.id, res.ai_message.content);
           }
         } else if (res.ai_pending) {
           aiResolvedRef.current = false;
-          clearAiFallbackTimers();
-          const t1 = window.setTimeout(() => {
-            if (!aiResolvedRef.current) loadMessages(true);
-          }, 4500);
-          const t2 = window.setTimeout(() => {
-            if (!aiResolvedRef.current) {
-              loadMessages(true);
-              setAiThinking(false);
-            }
-          }, 9500);
-          aiFallbackTimersRef.current.push(t1, t2);
+          scheduleAiFallbackPolls();
         } else if (aiEnabled) {
           setAiThinking(false);
           if (speakReplyIfVoice && voiceOverlayOpenRef.current) {
             scheduleVoiceResume();
           }
         } else if (speakReplyIfVoice && voiceOverlayOpenRef.current) {
-          showToast("Harmony is paused in this room — resume Harmony to talk by voice.", "info");
+          showToast("NIA is paused in this room — resume NIA to talk by voice.", "info");
           scheduleVoiceResume();
         }
       } catch (err: any) {
@@ -730,25 +797,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         setSending(false);
       }
     },
-    [aiEnabled, clearAiFallbackTimers, inputLocked, loadMessages, replyTo?.id, roomId, scheduleVoiceResume, sendEvent, showToast, speakText, user]
+    [aiEnabled, clearAiFallbackTimers, inputLocked, replyTo?.id, roomId, scheduleAiFallbackPolls, scheduleVoiceResume, sendEvent, showToast, speakAiReply, user]
   );
-
-  // Auto-dispatch initial message if launched from the Desktop Hero composer
-  useEffect(() => {
-    if (!roomId || loading || initialDraftSentForRef.current === roomId) return;
-    const raw = sessionStorage.getItem("konect_sanctuary_initial_msg");
-    if (!raw) return;
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed?.roomId === roomId && parsed?.content) {
-        sessionStorage.removeItem("konect_sanctuary_initial_msg");
-        initialDraftSentForRef.current = roomId;
-        sendMessageText(parsed.content);
-      }
-    } catch {
-      sessionStorage.removeItem("konect_sanctuary_initial_msg");
-    }
-  }, [loading, roomId, sendMessageText]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -765,7 +815,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     clearVoiceError();
     const ok = startListening((spoken) => {
       if (!spoken.trim()) return;
-      const payload = hideAiToggle ? spoken : `@harmony ${spoken}`;
+      const payload = hideAiToggle ? spoken : `@nia ${spoken}`;
       resetTranscript();
       sendMessageText(payload, true);
     });
@@ -778,6 +828,25 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     startVoiceTurnRef.current = startVoiceTurn;
   }, [startVoiceTurn]);
 
+  const beginVoiceSession = useCallback(() => {
+    if (inputLocked) return;
+    if (!aiResolvedRef.current) return;
+    if (voiceWelcomedRoomRef.current !== roomId && autoSpeakRef.current) {
+      voiceWelcomedRoomRef.current = roomId;
+      stopListening(true);
+      speakText(NIA_VOICE_WELCOME, () => {
+        if (voiceOverlayOpenRef.current && !pausedByUserRef.current && !fatalVoiceErrorRef.current && voiceSupported) {
+          startVoiceTurnRef.current();
+        }
+      });
+      return;
+    }
+    voiceWelcomedRoomRef.current = roomId;
+    if (voiceSupported) {
+      startVoiceTurnRef.current();
+    }
+  }, [inputLocked, roomId, speakText, stopListening, voiceSupported]);
+
   const openVoiceAndListen = useCallback(() => {
     if (inputLocked) return;
     primeAudio();
@@ -786,23 +855,33 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setVoicePaused(false);
     setVoiceOverlayOpen(true);
     voiceOverlayOpenRef.current = true;
-    startVoiceTurn();
-  }, [inputLocked, primeAudio, startVoiceTurn]);
+    beginVoiceSession();
+  }, [beginVoiceSession, inputLocked, primeAudio]);
 
   // Auto-open full-screen real Voice Conversation mode when launched from Voice button
   useEffect(() => {
     if (!autoOpenVoice || !roomId || loading || autoVoiceHandledRef.current === roomId) return;
-    autoVoiceHandledRef.current = roomId;
     pausedByUserRef.current = false;
     fatalVoiceErrorRef.current = false;
     setVoicePaused(false);
     setVoiceOverlayOpen(true);
     voiceOverlayOpenRef.current = true;
+    // Wait for NIA's reply if an initial typed message is already in flight; otherwise greet & listen.
+    let fired = false;
     const t = window.setTimeout(() => {
-      if (voiceSupported) startVoiceTurnRef.current();
-    }, 250);
-    return () => window.clearTimeout(t);
-  }, [autoOpenVoice, loading, roomId, voiceSupported]);
+      fired = true;
+      autoVoiceHandledRef.current = roomId;
+      if (aiResolvedRef.current) {
+        beginVoiceSession();
+      }
+    }, 220);
+    return () => {
+      window.clearTimeout(t);
+      if (!fired && autoVoiceHandledRef.current === roomId) {
+        autoVoiceHandledRef.current = "";
+      }
+    };
+  }, [autoOpenVoice, beginVoiceSession, loading, roomId]);
 
   const handleVoiceOverlayToggleListen = () => {
     if (voiceListening) {
@@ -837,7 +916,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       await api.patch(`/api/messaging/rooms/${roomId}/ai`, { ai_enabled: next });
       setAiEnabled(next);
       setAiStateLabel(next ? "active" : "paused");
-      showToast(next ? "Harmony active" : "Harmony paused", "info");
+      showToast(next ? "NIA active" : "NIA paused", "info");
     } catch {
       showToast("Could not update AI setting", "error");
     }
@@ -847,8 +926,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     if (sending || inputLocked) return;
     if (!aiEnabled) await toggleAiParticipation();
     const prompt = input.trim()
-      ? `@harmony ${input.trim()}`
-      : "@harmony Please reflect on what we've shared and suggest a constructive next step.";
+      ? `@nia ${input.trim()}`
+      : "@nia Please reflect on what we've shared and suggest a concise next step.";
     setInput("");
     await sendMessageText(prompt);
   };
@@ -909,6 +988,26 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       showToast(err.message || "Could not delete message.", "error");
     }
   }, [showToast]);
+
+  const handleRenameTitle = useCallback(
+    async (nextTitle: string) => {
+      try {
+        const res = await api.patch<{ room_id: string; title: string }>(
+          `/api/messaging/rooms/${roomId}/title`,
+          { title: nextTitle }
+        );
+        const updated = res.title || nextTitle;
+        setDisplayTitle(updated);
+        onTitleChangedRef.current?.(updated);
+        setEditingTitle(false);
+        showToast("Chat renamed");
+      } catch (err: any) {
+        showToast(err.message || "Could not rename conversation.", "error");
+        throw err;
+      }
+    },
+    [roomId, showToast]
+  );
 
   const submitFeedback = useCallback(async (interventionId: string, helpful: boolean) => {
     try {
@@ -974,13 +1073,68 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         )}
       </div>
 
+      {/* Mobile Renameable Chat Title Strip */}
+      {allowRename && (
+        <div className="flex md:hidden shrink-0 items-center justify-center px-4 pb-2">
+          {editingTitle ? (
+            <div className="flex w-full max-w-xs items-center rounded-full glass-pill px-3 py-1">
+              <InlineTitleEditor
+                value={displayTitle}
+                onSave={handleRenameTitle}
+                onCancel={() => setEditingTitle(false)}
+                inputClassName="min-w-0 flex-1 bg-transparent px-1 py-0.5 text-[12px] font-semibold text-[var(--text-primary)] outline-none"
+              />
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setEditingTitle(true)}
+              className="inline-flex max-w-[80vw] items-center gap-1.5 rounded-full px-3 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
+              title="Rename chat"
+            >
+              <span className="truncate">{displayTitle}</span>
+              <Pencil className="h-3 w-3 shrink-0 opacity-70" />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Desktop Frosted Glass Header */}
       <div className="hidden md:flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] glass-panel rounded-none border-x-0 border-t-0 px-5 py-2.5">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="min-w-0">
-            <h2 className="truncate text-[14px] font-semibold text-[var(--text-primary)] leading-tight">
-              {title}
-            </h2>
+        <div className={`flex items-center gap-2.5 min-w-0 ${allowRename && editingTitle ? "flex-1 max-w-md" : ""}`}>
+          <div className="min-w-0 flex-1">
+            {allowRename && editingTitle ? (
+              <InlineTitleEditor
+                value={displayTitle}
+                onSave={handleRenameTitle}
+                onCancel={() => setEditingTitle(false)}
+                inputClassName="min-w-0 flex-1 rounded-lg glass-subtle px-2.5 py-1 text-[13.5px] font-semibold text-[var(--text-primary)] outline-none ring-1 ring-[#e15a56]/40"
+              />
+            ) : allowRename ? (
+              <div className="group flex items-center gap-1.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setEditingTitle(true)}
+                  className="truncate text-left text-[14px] font-semibold text-[var(--text-primary)] leading-tight hover:text-accent-brand transition"
+                  title="Rename chat"
+                >
+                  {displayTitle}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingTitle(true)}
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] opacity-60 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10 transition"
+                  title="Rename chat"
+                  aria-label="Rename chat"
+                >
+                  <Pencil className="h-3 w-3" />
+                </button>
+              </div>
+            ) : (
+              <h2 className="truncate text-[14px] font-semibold text-[var(--text-primary)] leading-tight">
+                {displayTitle}
+              </h2>
+            )}
             <p className="truncate text-[11px] text-[var(--text-secondary)]">
               {isTerminated
                 ? "Read-only"
@@ -1019,7 +1173,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   !aiEnabled ? "bg-slate-400" : aiStateLabel === "silent" ? "bg-amber-400" : "bg-[#f25f64]"
                 }`}
               />
-              <span>{!aiEnabled ? "Paused" : aiStateLabel === "silent" ? "Silent" : "Harmony"}</span>
+              <span>{!aiEnabled ? "Paused" : aiStateLabel === "silent" ? "Silent" : "NIA"}</span>
               {aiEnabled ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
             </button>
           )}
@@ -1066,7 +1220,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           <div className="mx-auto my-12 max-w-sm text-center space-y-2">
             <div className="text-sm font-semibold text-[var(--text-primary)]">Start writing whenever you&apos;re ready</div>
             <p className="text-xs text-[var(--text-muted)]">
-              Harmony responds thoughtfully and adapts only with your consent.
+              NIA responds quickly and concisely — ask for more detail anytime.
             </p>
           </div>
         ) : (
@@ -1231,6 +1385,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           <VoiceHarmonyOverlay
             open={voiceOverlayOpen}
             listening={voiceListening}
+            waitingToSubmit={voiceWaitingToSubmit}
             thinking={aiThinking || sending}
             speaking={voiceSpeaking}
             autoSpeak={voiceAutoSpeak}
@@ -1252,7 +1407,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               stopListening(true);
               resetTranscript();
               if (spoken) {
-                const payload = hideAiToggle ? spoken : `@harmony ${spoken}`;
+                const payload = hideAiToggle ? spoken : `@nia ${spoken}`;
                 sendMessageText(payload, true);
               }
             }}
@@ -1262,7 +1417,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               clearVoiceError();
               resetTranscript();
               primeAudio();
-              const payload = hideAiToggle ? text : `@harmony ${text}`;
+              const payload = hideAiToggle ? text : `@nia ${text}`;
               sendMessageText(payload, true);
             }}
             onClose={() => {

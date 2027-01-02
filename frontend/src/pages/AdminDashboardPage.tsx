@@ -224,7 +224,7 @@ export const AdminDashboardPage: React.FC = () => {
               to="/harmony"
               className="inline-flex items-center gap-1.5 rounded-full glass-pill px-3.5 py-2 text-xs font-semibold hover:border-harmony-400 transition"
             >
-              <Cpu className="h-3.5 w-3.5 text-accent-harmony" /> AI Harmony
+              <Cpu className="h-3.5 w-3.5 text-accent-harmony" /> NIA Engine
             </Link>
             <button
               onClick={loadAll}

@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { MessageCircle, Search, UserPlus } from "lucide-react";
+import { MessageCircle, Pencil, Search, UserPlus } from "lucide-react";
 import { AppShell } from "../components/layout/AppShell";
 import { ChatWorkspace } from "../components/chat/ChatWorkspace";
+import { InlineTitleEditor } from "../components/chat/InlineTitleEditor";
 import { useToast } from "../context/ToastContext";
 import { useWS } from "../context/WebSocketContext";
 import { api } from "../lib/api";
@@ -27,6 +28,7 @@ export const DirectMessagesPage: React.FC = () => {
   paramRoomRef.current = searchParams.get("room") || "";
   const [query, setQuery] = useState("");
   const [searchResults, setSearchResults] = useState<UserSummary[]>([]);
+  const [editingRoomId, setEditingRoomId] = useState<string | null>(null);
 
   const loadRooms = async (preferredId?: string) => {
     try {
@@ -48,6 +50,12 @@ export const DirectMessagesPage: React.FC = () => {
   useEffect(() => {
     loadRooms();
     const unsub = subscribe((ev) => {
+      if (ev.type === "room_title_updated" && ev.room_id && typeof ev.title === "string") {
+        setRooms((prev) =>
+          prev.map((r) => (r.id === ev.room_id ? { ...r, title: ev.title } : r))
+        );
+        return;
+      }
       if (
         ev.type === "message" ||
         ev.type === "room_created" ||
@@ -92,6 +100,22 @@ export const DirectMessagesPage: React.FC = () => {
     }
   };
 
+  const renameRoom = async (roomId: string, nextTitle: string) => {
+    try {
+      const res = await api.patch<{ room_id: string; title: string }>(
+        `/api/messaging/rooms/${roomId}/title`,
+        { title: nextTitle }
+      );
+      const updated = res.title || nextTitle;
+      setRooms((prev) => prev.map((r) => (r.id === roomId ? { ...r, title: updated } : r)));
+      setEditingRoomId(null);
+      showToast("Chat renamed");
+    } catch (err: any) {
+      showToast(err.message || "Could not rename conversation.", "error");
+      throw err;
+    }
+  };
+
   const activeRoom = rooms.find((r) => r.id === activeRoomId);
 
   return (
@@ -108,7 +132,7 @@ export const DirectMessagesPage: React.FC = () => {
             <div>
               <h1 className="text-base font-bold leading-tight">Direct Messages</h1>
               <p className="text-[11px] text-[var(--text-secondary)]">
-                Real-time conversations · Other people appear in blue, Harmony AI in violet
+                Real-time conversations · Other people appear in blue, NIA in violet
               </p>
             </div>
           </div>
@@ -159,36 +183,79 @@ export const DirectMessagesPage: React.FC = () => {
                   Search for someone above to start a direct conversation.
                 </div>
               ) : (
-                rooms.map((r) => (
-                  <button
-                    key={r.id}
-                    onClick={() => {
-                      setActiveRoomId(r.id);
-                      setSearchParams({ room: r.id });
-                      setMobileShowChat(true);
-                    }}
-                    className={`w-full rounded-2xl p-3 text-left transition ${
-                      activeRoomId === r.id
-                        ? "glass-card border-[#e15a56]/40"
-                        : "hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-xs font-semibold text-[var(--text-primary)]">{r.title}</span>
-                      {r.unread_count > 0 && (
-                        <span className="shrink-0 rounded-full bg-[#e15a56] px-1.5 py-0.5 text-[10px] font-bold text-white">
-                          {r.unread_count}
-                        </span>
-                      )}
+                rooms.map((r) => {
+                  const selected = activeRoomId === r.id;
+                  const isEditing = editingRoomId === r.id;
+                  return (
+                    <div
+                      key={r.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        if (isEditing) return;
+                        setActiveRoomId(r.id);
+                        setSearchParams({ room: r.id });
+                        setMobileShowChat(true);
+                      }}
+                      onKeyDown={(e) => {
+                        if (!isEditing && (e.key === "Enter" || e.key === " ")) {
+                          e.preventDefault();
+                          setActiveRoomId(r.id);
+                          setSearchParams({ room: r.id });
+                          setMobileShowChat(true);
+                        }
+                      }}
+                      className={`group w-full rounded-2xl p-3 text-left transition cursor-pointer ${
+                        selected
+                          ? "glass-card border-[#e15a56]/40"
+                          : "hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5 min-w-0">
+                        {isEditing ? (
+                          <InlineTitleEditor
+                            value={r.title}
+                            onSave={(next) => renameRoom(r.id, next)}
+                            onCancel={() => setEditingRoomId(null)}
+                          />
+                        ) : (
+                          <>
+                            <span className="truncate text-xs font-semibold text-[var(--text-primary)]">{r.title}</span>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {r.unread_count > 0 && (
+                                <span className="rounded-full bg-[#e15a56] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                  {r.unread_count}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingRoomId(r.id);
+                                }}
+                                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-black/10 dark:hover:bg-white/10 hover:text-[var(--text-primary)] transition ${
+                                  selected
+                                    ? "opacity-75 hover:opacity-100"
+                                    : "opacity-60 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100"
+                                }`}
+                                title="Rename chat"
+                                aria-label="Rename chat"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] mt-1">
+                        {r.participants.some((p) => onlineUsers[p.user_id] ?? p.online) && (
+                          <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+                        )}
+                        <span className="truncate">{cleanPreview(r.last_message_preview)}</span>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] mt-1">
-                      {r.participants.some((p) => onlineUsers[p.user_id] ?? p.online) && (
-                        <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-                      )}
-                      <span className="truncate">{cleanPreview(r.last_message_preview)}</span>
-                    </div>
-                  </button>
-                ))
+                  );
+                })
               )}
             </div>
           </div>
@@ -201,11 +268,17 @@ export const DirectMessagesPage: React.FC = () => {
                 subtitle="Direct conversation · Tap Ask AI anytime if helpful"
                 initialAiEnabled={activeRoom.ai_enabled}
                 terminated={!!activeRoom.is_terminated}
+                allowRename={true}
                 participants={activeRoom.participants}
                 onBackMobile={() => setMobileShowChat(false)}
                 onTerminate={async () => {
                   await api.post(`/api/messaging/rooms/${activeRoom.id}/terminate`);
                   await loadRooms();
+                }}
+                onTitleChanged={(newTitle) => {
+                  setRooms((prev) =>
+                    prev.map((r) => (r.id === activeRoom.id ? { ...r, title: newTitle } : r))
+                  );
                 }}
                 placeholder="Write a message..."
               />

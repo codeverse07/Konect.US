@@ -139,7 +139,7 @@ export const SettingsPage: React.FC = () => {
             </div>
             <div className="divide-y divide-[var(--border-subtle)]/60">
               {[
-                { label: "Allow AI Harmony facilitation in shared Bridge sessions", checked: allowAI, set: setAllowAI },
+                { label: "Allow NIA facilitation in shared Bridge sessions", checked: allowAI, set: setAllowAI },
                 { label: "Share read receipts", checked: readReceipts, set: setReadReceipts },
                 { label: "Share typing indicators", checked: typingInd, set: setTypingInd },
                 { label: "Show online presence", checked: onlineStatus, set: setOnlineStatus },

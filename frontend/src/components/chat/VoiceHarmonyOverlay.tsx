@@ -4,9 +4,9 @@ import { motion } from "framer-motion";
 import { AlertCircle, Keyboard, Mic, MicOff, Pause, Play, Send, Volume2, VolumeX, X } from "lucide-react";
 import { VOICE_LANG_OPTIONS, VoiceLang } from "../../lib/useVoiceHarmony";
 
-/** Sleek modern inline thinking indicator matching Screen 3 ("Harmony is working...") */
+/** Sleek modern inline thinking indicator matching Screen 3 ("NIA is working...") */
 export const HarmonyWorkingAnimation: React.FC<{ label?: string }> = ({
-  label = "Harmony is working...",
+  label = "NIA is thinking...",
 }) => {
   return (
     <motion.div
@@ -39,6 +39,7 @@ export const HarmonyWorkingAnimation: React.FC<{ label?: string }> = ({
 interface VoiceHarmonyOverlayProps {
   open: boolean;
   listening: boolean;
+  waitingToSubmit?: boolean;
   thinking: boolean;
   speaking: boolean;
   autoSpeak: boolean;
@@ -65,6 +66,7 @@ interface VoiceHarmonyOverlayProps {
 export const VoiceHarmonyOverlay: React.FC<VoiceHarmonyOverlayProps> = ({
   open,
   listening,
+  waitingToSubmit = false,
   thinking,
   speaking,
   autoSpeak,
@@ -88,14 +90,16 @@ export const VoiceHarmonyOverlay: React.FC<VoiceHarmonyOverlayProps> = ({
   if (!open) return null;
 
   const statusText = thinking
-    ? "Harmony is thinking..."
+    ? "NIA is thinking..."
     : speaking
-    ? "Harmony is speaking..."
+    ? "NIA is speaking..."
+    : listening && waitingToSubmit
+    ? "Take your time — sending after you pause (or tap Send)"
     : listening
-    ? "Harmony is listening..."
+    ? "NIA is listening — speak freely..."
     : paused
     ? "Paused — tap Play or Mic to continue"
-    : "Tap mic to speak with Harmony";
+    : "Welcome to NIA · Namastey Intelligence Assistant";
 
   const activePulse = listening || thinking || speaking;
 
@@ -159,7 +163,7 @@ export const VoiceHarmonyOverlay: React.FC<VoiceHarmonyOverlayProps> = ({
             type="button"
             onClick={onToggleAutoSpeak}
             className="flex h-9 w-9 items-center justify-center rounded-full glass-pill backdrop-blur-md text-[var(--text-primary)] hover:scale-105 transition"
-            title={autoSpeak ? "Mute Harmony voice reply" : "Unmute Harmony voice reply"}
+            title={autoSpeak ? "Mute NIA voice reply" : "Unmute NIA voice reply"}
           >
             {autoSpeak ? <Volume2 className="h-4 w-4 text-accent-brand" /> : <VolumeX className="h-4 w-4" />}
           </button>
@@ -221,9 +225,17 @@ export const VoiceHarmonyOverlay: React.FC<VoiceHarmonyOverlayProps> = ({
               {tailText && <span className="text-[var(--text-muted)]"> {tailText}</span>}
             </p>
           ) : (
-            <p className="text-[16px] leading-[1.45] text-[var(--text-secondary)]">
-              Speak naturally — Harmony listens, saves history, and answers aloud.
-            </p>
+            <div className="space-y-1">
+              <p className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">
+                Welcome to NIA
+              </p>
+              <p className="text-[12px] font-medium uppercase tracking-wider text-accent-brand">
+                Namastey Intelligence Assistant
+              </p>
+              <p className="text-[14.5px] leading-[1.45] text-[var(--text-secondary)] pt-1">
+                Go ahead whenever you&apos;re ready — take your time, I&apos;ll wait for you to finish.
+              </p>
+            </div>
           )}
         </div>
       </div>

@@ -52,7 +52,7 @@ def validate_stage6_output(
         )
 
     cleaned = (draft_text or "").strip()
-    if len(cleaned) < 12:
+    if len(cleaned) < 4:
         issues.append("Generated response is empty or too short.")
 
     # 1. Privacy Leak Check: ensure NO unconsented private perspective sentence leaked into shared text
@@ -108,19 +108,10 @@ def validate_stage6_output(
 
 def build_safe_fallback_response(mode: str, room_type: str) -> str:
     if room_type == "sanctuary":
-        return (
-            "I hear that you are carrying something meaningful right now. Would you like to break down what feels "
-            "most important to you in this moment, one step at a time?"
-        )
+        return "I'm here with you. What feels most important to talk about right now?"
     if mode == "resolve":
-        return (
-            "Let's pause briefly to keep the space constructive for both of you. What is one specific outcome or need "
-            "that feels essential to include as you consider next steps?"
-        )
-    return (
-        "Thank you both for staying engaged. To make sure nothing gets lost in translation, could each person share "
-        "what they most want the other to understand right now?"
-    )
+        return "Let's slow down for a sec — what's one outcome that really matters to each of you here?"
+    return "Let's make sure you both feel heard — what's the main thing each of you wants understood?"
 
 
 HUMAN_ESCALATION_MESSAGE = (

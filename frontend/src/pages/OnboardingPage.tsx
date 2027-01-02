@@ -168,9 +168,9 @@ export const OnboardingPage: React.FC = () => {
         ) : (
           <div className="space-y-5">
             <div>
-              <h1 className="font-serif text-3xl font-medium">How Harmony joins your chats</h1>
+              <h1 className="font-serif text-3xl font-medium">How NIA joins your chats</h1>
               <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                Harmony never dominates the room. It helps keep talks flowing, clear up misunderstandings, and spot common ground.
+                NIA (Namastey Intelligence Assistant) never dominates the room. It helps keep talks flowing, clear up misunderstandings, and spot common ground.
               </p>
             </div>
 
@@ -187,7 +187,7 @@ export const OnboardingPage: React.FC = () => {
               <label className="flex items-center justify-between rounded-2xl glass-subtle p-3.5 text-xs cursor-pointer">
                 <span className="flex items-center gap-2.5 font-medium">
                   <Users className="h-4 w-4 text-brand-400" />
-                  Let Harmony gently help in shared conversations
+                  Let NIA gently help in shared conversations
                 </span>
                 <input
                   type="checkbox"
@@ -223,7 +223,7 @@ export const OnboardingPage: React.FC = () => {
             </div>
 
             <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)] pt-1">
-              <span>Want Harmony to adapt to your communication preferences?</span>
+              <span>Want NIA to adapt to your communication preferences?</span>
               <button
                 type="button"
                 onClick={() => {

@@ -145,7 +145,7 @@ def test_scenario_2_inner_sanctuary_private_ai_and_persistence(client):
     greet_res = client.post(f"/api/messaging/rooms/{room_id}/messages", headers=h, json={"content": "hii"})
     assert greet_res.status_code == 200
     assert greet_res.json()["ai_message"] is not None
-    assert "harmony" in greet_res.json()["ai_message"]["content"].lower()
+    assert "nia" in greet_res.json()["ai_message"]["content"].lower()
 
     health = client.get("/api/health").json()
     assert "llm_configured" in health and "active_llm_provider" in health
@@ -318,7 +318,7 @@ def test_scenario_4_ai_failure_validation_retry_and_fallback(client):
         model="mock-v1",
     )
 
-    async def mocked_generate(system_prompt, user_prompt, temperature=0.4, json_mode=False, force_provider=None):
+    async def mocked_generate(system_prompt, user_prompt, temperature=0.4, json_mode=False, force_provider=None, **kwargs):
         if json_mode:
             return good_ctx
         return bad_llm
@@ -703,3 +703,160 @@ def test_scenario_11_strict_admin_isolation_root_immutability_and_invite_approva
     )
     assert retry_user.status_code == 403
     assert "not permitted" in retry_user.json()["detail"].lower()
+
+
+def test_scenario_12_temp_chat_names_and_rename_anytime(client):
+    alice = _register_and_login(client, "rename_alice@example.com", "rename_alice", "Alice Rename")
+    bob = _register_and_login(client, "rename_bob@example.com", "rename_bob", "Bob Rename")
+    eve = _register_and_login(client, "rename_eve@example.com", "rename_eve", "Eve Outsider")
+
+    # 1. Sanctuary sessions without a title get readable sequential temporary names
+    s1 = client.post("/api/sanctuary/sessions", headers=alice["headers"], json={"mode": "reflect"})
+    assert s1.status_code == 201, s1.text
+    assert s1.json()["title"] == "New Reflection"
+    assert s1.json()["ai_pending"] is False
+
+    s2 = client.post("/api/sanctuary/sessions", headers=alice["headers"], json={"title": "   ", "mode": "reflect"})
+    assert s2.status_code == 201, s2.text
+    assert s2.json()["title"] == "New Reflection 2"
+
+    # 2. Direct private chat creation with initial_message saves user message immediately and triggers AI reply
+    s3 = client.post(
+        "/api/sanctuary/sessions",
+        headers=alice["headers"],
+        json={
+            "mode": "reflect",
+            "initial_message": "I had a stressful meeting today and want to sort out my thoughts.",
+            "async_ai": False,
+        },
+    )
+    assert s3.status_code == 201, s3.text
+    assert s3.json()["title"] == "New Reflection 3"
+    assert s3.json()["ai_pending"] is False
+    s3_msgs = client.get(f"/api/messaging/rooms/{s3.json()['id']}/messages", headers=alice["headers"]).json()
+    assert len(s3_msgs) == 2
+    assert s3_msgs[0]["sender_type"] == "user"
+    assert "stressful meeting" in s3_msgs[0]["content"]
+    assert s3_msgs[1]["sender_type"] == "ai"
+
+    # 3. Shared Bridge sessions remain untouched: title is still required and rename route rejects bridge rooms
+    b_missing = client.post("/api/bridge/sessions", headers=alice["headers"], json={"mode": "understand"})
+    assert b_missing.status_code == 422
+    b_ok = client.post(
+        "/api/bridge/sessions",
+        headers=alice["headers"],
+        json={"title": "Weekend Plans", "mode": "connect", "invitee_identifier": "rename_bob"},
+    )
+    assert b_ok.status_code == 201, b_ok.text
+    b_rename = client.patch(
+        f"/api/messaging/rooms/{b_ok.json()['room_id']}/title",
+        headers=alice["headers"],
+        json={"title": "Should Stay Blocked"},
+    )
+    assert b_rename.status_code == 400
+    assert client.get(f"/api/bridge/sessions/{b_ok.json()['id']}", headers=alice["headers"]).json()["title"] == "Weekend Plans"
+
+    # 4. Direct room created without asking for a title
+    d1 = client.post("/api/messaging/direct", headers=alice["headers"], json={"peer_user_id": bob["user_id"]})
+    assert d1.status_code == 201, d1.text
+    direct_room_id = d1.json()["id"]
+
+    # 5. Rename Sanctuary and Direct chats anytime
+    r_s1 = client.patch(
+        f"/api/messaging/rooms/{s1.json()['id']}/title",
+        headers=alice["headers"],
+        json={"title": "  Morning Check-In  "},
+    )
+    assert r_s1.status_code == 200, r_s1.text
+    assert r_s1.json()["title"] == "Morning Check-In"
+
+    sanctuary_list = client.get("/api/sanctuary/sessions", headers=alice["headers"]).json()
+    assert any(r["id"] == s1.json()["id"] and r["title"] == "Morning Check-In" for r in sanctuary_list)
+
+    r_d1 = client.patch(
+        f"/api/messaging/rooms/{direct_room_id}/title",
+        headers=bob["headers"],
+        json={"title": "Project Catch-Up"},
+    )
+    assert r_d1.status_code == 200, r_d1.text
+    alice_directs = client.get("/api/messaging/rooms?room_type=direct", headers=alice["headers"]).json()
+    assert any(r["id"] == direct_room_id and r["title"] == "Project Catch-Up" for r in alice_directs)
+
+    # 6. Terminated chats can still be renamed
+    assert client.post(f"/api/messaging/rooms/{s1.json()['id']}/terminate", headers=alice["headers"]).status_code == 200
+    r_term = client.patch(
+        f"/api/messaging/rooms/{s1.json()['id']}/title",
+        headers=alice["headers"],
+        json={"title": "Archived Morning Chat"},
+    )
+    assert r_term.status_code == 200, r_term.text
+    assert r_term.json()["title"] == "Archived Morning Chat"
+
+    # 7. Validation & authorization checks
+    blank_rename = client.patch(
+        f"/api/messaging/rooms/{s2.json()['id']}/title",
+        headers=alice["headers"],
+        json={"title": "   "},
+    )
+    assert blank_rename.status_code == 422
+    assert blank_rename.json()["detail"] == "Title is required."
+
+    outsider_rename = client.patch(
+        f"/api/messaging/rooms/{s2.json()['id']}/title",
+        headers=eve["headers"],
+        json={"title": "Hijacked"},
+    )
+    assert outsider_rename.status_code == 403
+
+
+def test_scenario_13_nia_fast_path_concise_and_greetings(client):
+    from app.ai_harmony.agents import is_simple_greeting, user_wants_detail
+    from app.ai_harmony.gate import evaluate_stage0_gate
+
+    assert is_simple_greeting("hello") is True
+    assert is_simple_greeting("Hi!") is True
+    assert is_simple_greeting("Namaste") is True
+    assert is_simple_greeting("Can you help me resolve a tough work disagreement?") is False
+
+    assert user_wants_detail("hello") is False
+    assert user_wants_detail("keep it brief please") is False
+    assert user_wants_detail("can you brief me on stress management?") is True
+    assert user_wants_detail("explain in detail how to set boundaries") is True
+
+    # @nia explicit mention activates AI in direct/bridge rooms
+    gate = evaluate_stage0_gate(
+        room_type="direct",
+        room_active=True,
+        room_frozen=False,
+        ai_enabled=True,
+        sender_id="u1",
+        participant_ids=["u1", "u2"],
+        user_ai_consent=True,
+        latest_content="@nia help us summarize",
+        recent_messages=[],
+        last_intervention_at=None,
+        messages_since_last_intervention=0,
+    )
+    assert gate.route == "ALLOW"
+
+    user = _register_and_login(client, "nia_fast@example.com", "nia_fast", "Nia Tester")
+    s = client.post(
+        "/api/sanctuary/sessions",
+        headers=user["headers"],
+        json={"mode": "reflect", "initial_message": "hello", "async_ai": False},
+    )
+    assert s.status_code == 201, s.text
+    msgs = client.get(f"/api/messaging/rooms/{s.json()['id']}/messages", headers=user["headers"]).json()
+    assert len(msgs) == 2
+    ai_msg = msgs[1]
+    assert ai_msg["sender_type"] == "ai"
+    assert ai_msg["sender_name"] == "NIA"
+    assert "nia" in ai_msg["content"].lower()
+    assert len(ai_msg["content"].split()) <= 30
+
+    # Verify empty sanctuary welcome greets as NIA
+    s_welcome = client.post("/api/sanctuary/sessions", headers=user["headers"], json={"mode": "reflect"})
+    assert s_welcome.status_code == 201, s_welcome.text
+    w_msgs = client.get(f"/api/messaging/rooms/{s_welcome.json()['id']}/messages", headers=user["headers"]).json()
+    assert "welcome to nia" in w_msgs[0]["content"].lower()
+    assert "namastey intelligence assistant" in w_msgs[0]["content"].lower()

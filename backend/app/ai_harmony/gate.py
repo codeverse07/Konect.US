@@ -128,7 +128,7 @@ def evaluate_stage0_gate(
 
     # In Direct 1:1 messages, AI stays silent unless explicitly enabled/requested
     if room_type == "direct":
-        if "@harmony" not in lower and "@ai" not in lower:
+        if "@nia" not in lower and "@harmony" not in lower and "@ai" not in lower:
             return GateResult(
                 route="SUPPRESS",
                 reason="Direct human conversation flows naturally without AI interruption unless invited.",
@@ -163,8 +163,8 @@ def evaluate_stage0_gate(
     # Topic repetition heuristic (Jaccard token overlap across last 3 user messages)
     repetitive = _detect_topic_repetition([m.get("content", "") for m in user_msgs[-4:]])
 
-    # Explicit @harmony mention bypasses cooldown
-    explicit_call = "@harmony" in lower or "@ai" in lower or "ai help" in lower
+    # Explicit @nia / @harmony mention bypasses cooldown
+    explicit_call = "@nia" in lower or "@harmony" in lower or "@ai" in lower or "ai help" in lower
 
     signals = {
         "seconds_since_last_intervention": round(seconds_since_ai, 1),

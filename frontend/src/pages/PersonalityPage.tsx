@@ -186,7 +186,7 @@ export const PersonalityPage: React.FC = () => {
               <Brain className="h-6 w-6 text-harmony-400" /> AI Personality &amp; Adaptation
             </h1>
             <p className="text-xs text-[var(--text-secondary)] mt-1 max-w-2xl">
-              Personalize how AI Harmony communicates with you. Your profile stays strictly private to your account
+              Personalize how NIA (Namastey Intelligence Assistant) communicates with you. Your profile stays strictly private to your account
               and is never shared or merged with other participants.
             </p>
           </div>
@@ -265,7 +265,7 @@ export const PersonalityPage: React.FC = () => {
                     <div>
                       <div className="font-medium">Allow personalized responses</div>
                       <div className="text-[var(--text-secondary)]">
-                        Lets AI Harmony subtly adjust tone, depth, and structure using your preferences.
+                        Lets NIA subtly adjust tone, depth, and structure using your preferences.
                       </div>
                     </div>
                     <input
@@ -415,9 +415,9 @@ export const PersonalityPage: React.FC = () => {
                     <Lock className="h-3.5 w-3.5" /> How personalization affects conversations
                   </div>
                   <p className="text-[var(--text-secondary)] leading-relaxed">
-                    In private spaces, AI Harmony adjusts tone, depth, structure, and whether to ask clarifying questions
+                    In private spaces, NIA adjusts tone, depth, structure, and whether to ask clarifying questions
                     or hold back advice. In shared Bridge rooms, two users&apos; private profiles are <strong>never merged or revealed</strong> —
-                    AI Harmony translates only permitted abstract preferences into a balanced, neutral facilitation style.
+                    NIA translates only permitted abstract preferences into a balanced, neutral facilitation style.
                   </p>
                 </div>
               </div>

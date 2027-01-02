@@ -26,6 +26,20 @@ class LLMResult:
     is_fallback: bool = False
 
 
+_shared_http_client: Optional[httpx.AsyncClient] = None
+
+
+def _get_shared_http_client() -> httpx.AsyncClient:
+    """Reuse persistent keep-alive connections to avoid paying a fresh TCP/TLS handshake per LLM turn."""
+    global _shared_http_client
+    if _shared_http_client is None or _shared_http_client.is_closed:
+        _shared_http_client = httpx.AsyncClient(
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=60.0),
+            timeout=httpx.Timeout(connect=5.0, read=25.0, write=10.0, pool=5.0),
+        )
+    return _shared_http_client
+
+
 class BaseLLMProvider(ABC):
     name: str = "base"
     model: str = "unknown"
@@ -37,6 +51,8 @@ class BaseLLMProvider(ABC):
         user_prompt: str,
         temperature: float = 0.4,
         json_mode: bool = False,
+        max_tokens: Optional[int] = None,
+        reasoning_effort: Optional[str] = None,
     ) -> LLMResult:
         raise NotImplementedError
 
@@ -53,9 +69,17 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         self.timeout = timeout
 
     async def generate(
-        self, system_prompt: str, user_prompt: str, temperature: float = 0.4, json_mode: bool = False
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.4,
+        json_mode: bool = False,
+        max_tokens: Optional[int] = None,
+        reasoning_effort: Optional[str] = None,
     ) -> LLMResult:
         start = time.monotonic()
+        is_reasoning_model = any(tok in self.model.lower() for tok in ("gpt-oss", "o1-", "o3-", "o4-"))
+        is_groq = "groq.com" in self.base_url.lower()
         payload: Dict[str, Any] = {
             "model": self.model,
             "temperature": temperature,
@@ -66,20 +90,57 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+        if max_tokens is not None:
+            if is_reasoning_model:
+                # Reasoning models share completion budget between thinking and visible text.
+                payload["max_completion_tokens"] = max(220, int(max_tokens))
+            else:
+                payload["max_tokens"] = int(max_tokens)
+        if reasoning_effort and is_reasoning_model:
+            payload["reasoning_effort"] = reasoning_effort
+        elif is_groq and is_reasoning_model:
+            payload["reasoning_effort"] = "low"
+
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = None
-            for attempt in range(2):
-                resp = await client.post(f"{self.base_url}/chat/completions", json=payload, headers=headers)
-                if resp.status_code == 400 and "response_format" in payload:
+        req_timeout = httpx.Timeout(connect=4.0, read=float(self.timeout), write=8.0, pool=4.0)
+        client = _get_shared_http_client()
+        resp = None
+        for attempt in range(2):
+            resp = await client.post(
+                f"{self.base_url}/chat/completions",
+                json=payload,
+                headers=headers,
+                timeout=req_timeout,
+            )
+            if resp.status_code == 400:
+                body_lower = (resp.text or "").lower()
+                adjusted = False
+                if "response_format" in payload and "response_format" in body_lower:
                     payload.pop("response_format", None)
-                    resp = await client.post(f"{self.base_url}/chat/completions", json=payload, headers=headers)
-                if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
-                    await asyncio.sleep(1.0)
-                    continue
-                break
-            resp.raise_for_status()
-            data = resp.json()
+                    adjusted = True
+                if "reasoning_effort" in payload and "reasoning" in body_lower:
+                    payload.pop("reasoning_effort", None)
+                    adjusted = True
+                if "max_completion_tokens" in payload and "max_completion_tokens" in body_lower:
+                    val = payload.pop("max_completion_tokens")
+                    payload["max_tokens"] = val
+                    adjusted = True
+                if "response_format" in payload and not adjusted:
+                    payload.pop("response_format", None)
+                    adjusted = True
+                if adjusted:
+                    resp = await client.post(
+                        f"{self.base_url}/chat/completions",
+                        json=payload,
+                        headers=headers,
+                        timeout=req_timeout,
+                    )
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                await asyncio.sleep(0.35)
+                continue
+            break
+        resp.raise_for_status()
+        data = resp.json()
         text = (data["choices"][0]["message"].get("content") or "").strip()
         if not text:
             raise ValueError("OpenAI-compatible provider returned empty content.")
@@ -101,22 +162,36 @@ class GeminiProvider(BaseLLMProvider):
         self.timeout = timeout
 
     async def generate(
-        self, system_prompt: str, user_prompt: str, temperature: float = 0.4, json_mode: bool = False
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.4,
+        json_mode: bool = False,
+        max_tokens: Optional[int] = None,
+        reasoning_effort: Optional[str] = None,
     ) -> LLMResult:
         start = time.monotonic()
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
         gen_cfg: Dict[str, Any] = {"temperature": temperature}
         if json_mode:
             gen_cfg["responseMimeType"] = "application/json"
+        if max_tokens is not None:
+            gen_cfg["maxOutputTokens"] = int(max_tokens)
+        if "2.5" in self.model:
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
         payload = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": gen_cfg,
         }
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(url, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        req_timeout = httpx.Timeout(connect=4.0, read=float(self.timeout), write=8.0, pool=4.0)
+        client = _get_shared_http_client()
+        resp = await client.post(url, json=payload, timeout=req_timeout)
+        if resp.status_code == 400 and "thinkingConfig" in gen_cfg:
+            gen_cfg.pop("thinkingConfig", None)
+            resp = await client.post(url, json=payload, timeout=req_timeout)
+        resp.raise_for_status()
+        data = resp.json()
         candidates = data.get("candidates", [])
         text = candidates[0]["content"]["parts"][0]["text"]
         tokens = int(data.get("usageMetadata", {}).get("totalTokenCount", 0))
@@ -137,7 +212,13 @@ class AnthropicProvider(BaseLLMProvider):
         self.timeout = timeout
 
     async def generate(
-        self, system_prompt: str, user_prompt: str, temperature: float = 0.4, json_mode: bool = False
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.4,
+        json_mode: bool = False,
+        max_tokens: Optional[int] = None,
+        reasoning_effort: Optional[str] = None,
     ) -> LLMResult:
         start = time.monotonic()
         headers = {
@@ -147,15 +228,16 @@ class AnthropicProvider(BaseLLMProvider):
         }
         payload = {
             "model": self.model,
-            "max_tokens": 900,
+            "max_tokens": int(max_tokens) if max_tokens is not None else 400,
             "temperature": temperature,
             "system": system_prompt,
             "messages": [{"role": "user", "content": user_prompt}],
         }
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post("https://api.anthropic.com/v1/messages", json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
+        req_timeout = httpx.Timeout(connect=4.0, read=float(self.timeout), write=8.0, pool=4.0)
+        client = _get_shared_http_client()
+        resp = await client.post("https://api.anthropic.com/v1/messages", json=payload, headers=headers, timeout=req_timeout)
+        resp.raise_for_status()
+        data = resp.json()
         text = "".join(block.get("text", "") for block in data.get("content", []))
         usage = data.get("usage", {})
         tokens = int(usage.get("input_tokens", 0)) + int(usage.get("output_tokens", 0))
@@ -168,6 +250,9 @@ class AnthropicProvider(BaseLLMProvider):
         )
 
 
+_ollama_reach_cache: Dict[str, tuple[float, bool]] = {}
+
+
 class OllamaProvider(BaseLLMProvider):
     def __init__(self, base_url: str, model: str, timeout: int = 20):
         self.name = "ollama"
@@ -176,21 +261,37 @@ class OllamaProvider(BaseLLMProvider):
         self.timeout = timeout
 
     async def is_reachable(self) -> bool:
+        now = time.monotonic()
+        cached = _ollama_reach_cache.get(self.base_url)
+        if cached and (now - cached[0]) < 30.0:
+            return cached[1]
+        ok = False
         try:
-            async with httpx.AsyncClient(timeout=1.5) as client:
-                r = await client.get(f"{self.base_url}/api/tags")
-                return r.status_code == 200
+            client = _get_shared_http_client()
+            r = await client.get(f"{self.base_url}/api/tags", timeout=httpx.Timeout(0.4))
+            ok = r.status_code == 200
         except Exception:
-            return False
+            ok = False
+        _ollama_reach_cache[self.base_url] = (now, ok)
+        return ok
 
     async def generate(
-        self, system_prompt: str, user_prompt: str, temperature: float = 0.4, json_mode: bool = False
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.4,
+        json_mode: bool = False,
+        max_tokens: Optional[int] = None,
+        reasoning_effort: Optional[str] = None,
     ) -> LLMResult:
         start = time.monotonic()
+        options: Dict[str, Any] = {"temperature": temperature}
+        if max_tokens is not None:
+            options["num_predict"] = int(max_tokens)
         payload: Dict[str, Any] = {
             "model": self.model,
             "stream": False,
-            "options": {"temperature": temperature},
+            "options": options,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -198,10 +299,11 @@ class OllamaProvider(BaseLLMProvider):
         }
         if json_mode:
             payload["format"] = "json"
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(f"{self.base_url}/api/chat", json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        req_timeout = httpx.Timeout(connect=3.0, read=float(self.timeout), write=8.0, pool=4.0)
+        client = _get_shared_http_client()
+        resp = await client.post(f"{self.base_url}/api/chat", json=payload, timeout=req_timeout)
+        resp.raise_for_status()
+        data = resp.json()
         text = data["message"]["content"]
         tokens = int(data.get("eval_count", 0)) + int(data.get("prompt_eval_count", 0))
         return LLMResult(
@@ -226,7 +328,13 @@ class LocalStructuredProvider(BaseLLMProvider):
         self.model = "konect-structured-nlp-v1"
 
     async def generate(
-        self, system_prompt: str, user_prompt: str, temperature: float = 0.3, json_mode: bool = False
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.3,
+        json_mode: bool = False,
+        max_tokens: Optional[int] = None,
+        reasoning_effort: Optional[str] = None,
     ) -> LLMResult:
         start = time.monotonic()
         # Extract the latest user message/topic from the structured prompt
@@ -248,7 +356,7 @@ class LocalStructuredProvider(BaseLLMProvider):
                     k in lower
                     for k in ["not what i meant", "don't understand", "misunderstand", "trying to say", "you assumed"]
                 )
-                explicit_help = any(k in lower for k in ["@harmony", "@ai", "ai help", "help us"])
+                explicit_help = any(k in lower for k in ["@nia", "@harmony", "@ai", "ai help", "help us"])
                 has_need = disagreement or misunderstanding or explicit_help
                 payload = {
                     "intent": "seek_understanding" if mode == "understand" else ("resolve_conflict" if mode == "resolve" else "connect_or_reflect"),
@@ -343,39 +451,37 @@ def _extract_concerns(raw: str) -> List[str]:
 def _compose_grounded_reply(
     mode: str, task: str, latest: str, emotion: str, alt_emotion: str, evidence: str, full_prompt: str
 ) -> str:
-    lower = (latest or "").strip().lower()
+    lower = re.sub(r'^["\'\s]+|["\'\s]+$', "", (latest or "").strip()).lower()
     words = lower.split()
     variant = sum(ord(ch) for ch in lower) % 3
 
+    if len(words) <= 4 and any(
+        re.search(rf"\b{re.escape(g)}\b", lower)
+        for g in ("hi", "hii", "hello", "hey", "namaste", "namastey", "good morning", "good afternoon", "good evening")
+    ):
+        greetings = (
+            "Namaste! I'm NIA. What's on your mind?",
+            "Hey! I'm NIA — tell me what's going on today.",
+            "Hi there, I'm NIA. Good to hear from you — what would you like to talk about?",
+        )
+        return greetings[variant]
+
     if "sanctuary" in task or mode == "reflect":
-        if len(words) <= 3 and any(g in lower for g in ("hi", "hii", "hello", "hey")):
-            greetings = (
-                "Hey! Harmony here—good to see you. What's on your mind today?",
-                "Hi—I'm Harmony. Want to talk something through, bounce an idea around, or just unwind?",
-                "Hello from Harmony! This space is yours—take it wherever you feel like going today.",
-            )
-            return greetings[variant]
         if any(k in lower for k in ("secret", "private", "confidential", "trust")):
-            return (
-                "Everything you write here stays private to your account and never enters shared rooms. "
-                "Whenever you're ready, go at your own pace."
-            )
+            return "Everything here stays private to you. Go at whatever pace feels right."
         if any(k in lower for k in ("bored", "interesting", "good mood", "energetic", "chat", "fun")):
-            return (
-                "Love that energy! We could trade hot takes on a movie or tech topic, brainstorm a wild weekend idea, "
-                "or dive into something totally random. Pick the vibe."
-            )
+            return "Sounds like a good vibe! Pick a topic — movies, tech, weekend plans, or anything random."
         if any(k in lower for k in ("pros and cons", "compare", "step by step", "options", "bullet")):
             return (
-                "Here is a quick way to break that down cleanly:\n"
-                "1. What matters most to you right now?\n"
-                "2. What is the realistic upside vs. downside of each option?\n"
-                "3. Which small next step feels reversible if you want to test it first?"
+                "Here's a quick breakdown:\n"
+                "1. What matters most right now?\n"
+                "2. Real upside vs. downside of each option?\n"
+                "3. What's one easy step you can test first?"
             )
         reflections = (
-            f"Got it—let's look at {evidence} one step at a time. You don't have to untangle everything at once.",
-            f"I'm picking up a note of {emotion} (or maybe {alt_emotion}). Want to focus on one specific angle right now, or just think out loud?",
-            f"Makes sense to pause on that. Between the practical side and what you're feeling underneath, where do you want to start?",
+            f"Got it — let's take {evidence} one step at a time.",
+            f"Sounds like there's a bit of {emotion} here. What part feels heaviest right now?",
+            f"Makes sense to pause on that. Want the practical angle first, or just to vent a bit?",
         )
         return reflections[variant]
 
@@ -490,16 +596,27 @@ class ProviderRouter:
         temperature: float = 0.4,
         json_mode: bool = False,
         force_provider: Optional[str] = None,
+        max_tokens: Optional[int] = None,
+        reasoning_effort: Optional[str] = None,
     ) -> LLMResult:
         if force_provider == "local_fallback":
-            return await self.fallback.generate(system_prompt, user_prompt, temperature, json_mode)
+            return await self.fallback.generate(
+                system_prompt, user_prompt, temperature, json_mode, max_tokens, reasoning_effort
+            )
 
         for provider in self._configured_candidates():
             if isinstance(provider, OllamaProvider):
                 if not await provider.is_reachable():
                     continue
             try:
-                res = await provider.generate(system_prompt, user_prompt, temperature, json_mode)
+                res = await provider.generate(
+                    system_prompt,
+                    user_prompt,
+                    temperature,
+                    json_mode,
+                    max_tokens=max_tokens,
+                    reasoning_effort=reasoning_effort,
+                )
                 self.last_error = ""
                 return res
             except Exception as exc:
@@ -514,7 +631,9 @@ class ProviderRouter:
                 )
                 continue
 
-        return await self.fallback.generate(system_prompt, user_prompt, temperature, json_mode)
+        return await self.fallback.generate(
+            system_prompt, user_prompt, temperature, json_mode, max_tokens, reasoning_effort
+        )
 
     def status_snapshot(self) -> Dict[str, Any]:
         """Lightweight, zero-network provider status snapshot safe for health checks and dashboards."""

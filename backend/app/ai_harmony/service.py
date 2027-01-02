@@ -85,14 +85,15 @@ async def discover_common_ground(
 
 async def reflect_on_journal(title: str, content: str, mood_tag: str, style_block: str = "") -> str:
     system_prompt = (
-        "You are AI Harmony inside the user's private Inner Sanctuary. Offer a warm, brief (2-3 sentences), "
-        "non-judgmental reflection on this journal entry. Ask one gentle reflective question. "
-        "Never diagnose or claim clinical authority."
+        "You are NIA (Namastey Intelligence Assistant) inside the user's private space. Offer a warm, human, "
+        "brief (1-2 sentences) reflection on this journal entry. Never diagnose or sound robotic."
     )
     user_prompt = f"TASK: sanctuary\nMODE: reflect\nTITLE: {title}\nMOOD: {mood_tag}\nLATEST_MESSAGE: \"\"\"{content}\"\"\""
     if style_block:
         user_prompt += f"\nRESPONSE_STYLE_DIRECTIVES:\n{style_block}"
-    res = await provider_router.generate(system_prompt, user_prompt, temperature=0.45, json_mode=False)
+    res = await provider_router.generate(
+        system_prompt, user_prompt, temperature=0.55, json_mode=False, max_tokens=220, reasoning_effort="low"
+    )
     return res.text.strip()
 
 

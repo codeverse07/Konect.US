@@ -119,7 +119,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const primaryNav = user?.is_admin
     ? [
         { to: "/admin", label: "Admin", icon: ShieldAlert },
-        { to: "/harmony", label: "Harmony", icon: Activity },
+        { to: "/harmony", label: "NIA", icon: Activity },
       ]
     : [
         { to: "/", label: "Home", icon: Home },

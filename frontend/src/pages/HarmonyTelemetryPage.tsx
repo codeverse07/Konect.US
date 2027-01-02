@@ -61,7 +61,7 @@ export const HarmonyTelemetryPage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-2xl font-bold flex items-center gap-2">
-              <Cpu className="h-6 w-6 text-harmony-400" /> AI Harmony — Multi-Agent Orchestrator
+              <Cpu className="h-6 w-6 text-harmony-400" /> NIA — Multi-Agent Orchestrator
             </h1>
             <p className="text-xs text-[var(--text-secondary)] mt-1">
               Transparent inspection of Stages 0–9: Deterministic Gate, Selective Routing, Agent Handoffs, Validation & Deliberate Silence.
@@ -106,7 +106,7 @@ export const HarmonyTelemetryPage: React.FC = () => {
                 Privacy Isolation Enforced
               </div>
               <p className="leading-relaxed">
-                System-wide AI Harmony aggregates are shown above. Individual user room transcripts and private trace payloads are strictly isolated from admin accounts.
+                System-wide NIA aggregates are shown above. Individual user room transcripts and private trace payloads are strictly isolated from admin accounts.
               </p>
             </div>
           </div>
@@ -132,7 +132,7 @@ export const HarmonyTelemetryPage: React.FC = () => {
             <div className="space-y-3">
               {traces.length === 0 ? (
                 <div className="rounded-2xl glass-panel p-8 text-center text-xs text-[var(--text-secondary)]">
-                  Send a message in this room to observe AI Harmony Stages 0–9 executing in real time.
+                  Send a message in this room to observe NIA Stages 0–9 executing in real time.
                 </div>
               ) : (
                 traces.map((t) => (

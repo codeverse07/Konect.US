@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app.ai_harmony.agents import (
+    build_fast_local_understanding,
+    is_simple_greeting,
     run_communication_agent,
     run_context_agent,
     run_planning_agent,
@@ -115,11 +117,18 @@ async def _node_stage2_and_orchestrator(state: HarmonyState) -> Dict[str, Any]:
     latest = state["latest_message"]
     gate_signals = state["gate"].signals
 
-    # Truly parallel execution of ContextAgent (LLM JSON) and SafetyAgent (0 LLM rules)
-    (ctx_out, understanding, llm_res), safety_out = await asyncio.gather(
-        run_context_agent(context, latest, gate_signals),
-        run_safety_agent(context, latest),
-    )
+    # Fast path: private 1:1 Sanctuary and simple greetings skip the redundant ContextAgent LLM round-trip
+    # (cuts latency roughly in half) while SafetyAgent ALWAYS runs deterministically.
+    use_fast_context = (context.get("room_type") == "sanctuary") or is_simple_greeting(latest)
+    if use_fast_context:
+        ctx_out, understanding, llm_res = build_fast_local_understanding(context, latest, gate_signals)
+        safety_out = await run_safety_agent(context, latest)
+    else:
+        # Truly parallel execution of ContextAgent (LLM JSON) and SafetyAgent (0 LLM rules)
+        (ctx_out, understanding, llm_res), safety_out = await asyncio.gather(
+            run_context_agent(context, latest, gate_signals),
+            run_safety_agent(context, latest),
+        )
 
     # Stage 1B real-time policy refinement using piggybacked ContextAgent cues (0 extra LLM calls!)
     bundle: Optional[PersonalityContextBundle] = state.get("personality_bundle")

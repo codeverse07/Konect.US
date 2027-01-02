@@ -194,5 +194,5 @@ def submit_feedback(
         "id": fb.id,
         "helpful": fb.helpful,
         "corrected_emotion": fb.corrected_emotion,
-        "message": "Thank you—your correction helps calibrate how Harmony interprets this conversation.",
+        "message": "Thank you—your correction helps calibrate how NIA interprets this conversation.",
     }

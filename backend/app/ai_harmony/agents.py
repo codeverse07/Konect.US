@@ -1,12 +1,73 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any, Dict, List
 
-from app.ai_harmony.providers import LLMResult, extract_json_object, provider_router
+from app.ai_harmony.providers import LLMResult, _analyze_signals, _infer_needs, extract_json_object, provider_router
 from app.core.config import get_settings
 from app.schemas.harmony import AgentOutput, SituationUnderstanding
+
+_GREETING_RE = re.compile(
+    r"^(hi+|hello+|hey+|heya+|namaste+|namastey+|yo+|sup+|good\s+(morning|afternoon|evening|night)|how\s+are\s+you(\s+doing)?|what'?s\s+up|hola+)[\s!.?]*$",
+    re.IGNORECASE,
+)
+
+_FORCE_SHORT_RE = re.compile(
+    r"\b(keep it short|be brief|keep it brief|make it brief|short answer|in short|tldr|tl;dr|one line|1 line)\b",
+    re.IGNORECASE,
+)
+
+_DETAIL_REQUEST_RE = re.compile(
+    r"\b(brief me|brief description|in detail|detailed|elaborate|tell me more|explain|step by step|"
+    r"deep dive|pros and cons|walk me through|full explanation|give me details|more details|break it down|"
+    r"long answer|thoroughly|comprehensive)\b",
+    re.IGNORECASE,
+)
+
+
+def is_simple_greeting(text: str) -> bool:
+    clean = re.sub(r"^@(nia|harmony|ai)\s*", "", (text or "").strip(), flags=re.IGNORECASE)
+    return bool(clean and len(clean.split()) <= 5 and _GREETING_RE.match(clean))
+
+
+def user_wants_detail(text: str) -> bool:
+    raw = (text or "").strip()
+    if not raw or _FORCE_SHORT_RE.search(raw):
+        return False
+    return bool(_DETAIL_REQUEST_RE.search(raw))
+
+
+def build_fast_local_understanding(
+    context: Dict[str, Any], latest_message: str, gate_signals: Dict[str, Any]
+) -> tuple[AgentOutput, SituationUnderstanding, LLMResult]:
+    """Zero-latency deterministic understanding used for private Sanctuary & simple greetings."""
+    lower = (latest_message or "").lower()
+    emotion, alt_emotion, conf, evidence = _analyze_signals(lower, latest_message)
+    mode = context.get("mode", "understand")
+    understanding = SituationUnderstanding(
+        intent="greeting" if is_simple_greeting(latest_message) else ("reflect" if mode == "reflect" else "communicate"),
+        user_needs=_infer_needs(lower),
+        possible_emotion="warm openness" if is_simple_greeting(latest_message) else emotion,
+        confidence=max(conf, 0.72),
+        evidence=evidence,
+        alternative_interpretation=alt_emotion,
+        recommended_action="respond_warmly" if is_simple_greeting(latest_message) else "listen_and_reflect",
+        disagreements=[],
+        misunderstandings=[],
+        repetitive_discussion=bool(gate_signals.get("topic_repetition", False)),
+        intervention_opportunity=True,
+        urgency="low",
+    )
+    out = AgentOutput(
+        agent_name="ContextAgent",
+        findings=understanding.model_dump(),
+        confidence=understanding.confidence,
+        evidence=[understanding.evidence],
+    )
+    llm_res = LLMResult(text="", provider="fast_local", model="deterministic-v1", token_count=0, latency_ms=1)
+    return out, understanding, llm_res
 
 
 def _quote_untrusted(text: str) -> str:
@@ -15,12 +76,12 @@ def _quote_untrusted(text: str) -> str:
     return f'"""{cleaned}"""'
 
 
-def _format_shared_history(context: Dict[str, Any]) -> str:
+def _format_shared_history(context: Dict[str, Any], limit: int = 8) -> str:
     name_map = {p["user_id"]: p["display_name"] for p in context.get("participants", [])}
     lines = []
-    for m in context.get("recent_messages", [])[-10:]:
-        who = "AI Harmony" if m["sender_type"] == "ai" else name_map.get(m.get("sender_user_id"), "Participant")
-        lines.append(f"- {who}: {_quote_untrusted(m['content'][:400])}")
+    for m in context.get("recent_messages", [])[-limit:]:
+        who = "NIA" if m["sender_type"] == "ai" else name_map.get(m.get("sender_user_id"), "Participant")
+        lines.append(f"- {who}: {_quote_untrusted(m['content'][:300])}")
     return "\n".join(lines) or "(no prior messages)"
 
 
@@ -306,9 +367,11 @@ async def run_communication_agent(
     room_type = context.get("room_type", "bridge")
     focus = planning_out.findings.get("focus", "empathetic facilitation")
     candidates = (reasoning_out.findings.get("common_ground_candidates", []) if reasoning_out else [])
+    wants_detail = user_wants_detail(latest_message)
+    greeting = is_simple_greeting(latest_message)
 
     system_prompt = (
-        "You are AI Harmony, a thoughtful, neutral, human-feeling facilitator inside Konect.US.\n"
+        "You are NIA (Namastey Intelligence Assistant) inside Konect.US — a warm, grounded, human-feeling companion.\n"
         "IMMUTABLE SAFETY & NEUTRALITY RULES:\n"
         "1. Never declare someone's hidden motives or true feelings as fact.\n"
         "2. Never side with one participant against another or weaponize insights.\n"
@@ -316,43 +379,59 @@ async def run_communication_agent(
         "4. Never fabricate agreement.\n"
         "5. Never disclose private personality types, scores, assessments, or inferred traits.\n"
         "\nNATURAL COMMUNICATION RULES:\n"
-        "- Vary your openings and structure naturally based on what the user actually wrote.\n"
-        "- Avoid canned or repetitive openings, habitual comprehension checks, or formulaic closing questions.\n"
-        "- Match the real conversational register: direct questions can receive direct answers; "
-        "casual moods can get natural, friendly conversation; simple shares can get concise acknowledgements.\n"
-        "- Do NOT force reflective listening or a trailing follow-up question in every reply."
+        "- Talk like a real, caring, down-to-earth person — use natural contractions (I'm, you're, it's, don't).\n"
+        "- Never sound robotic or scripted. Avoid phrases like 'As an AI', 'Certainly!', 'Of course!', "
+        "'I understand that you are feeling', 'I'd be happy to help', or 'Is there anything else?'.\n"
+        "- Match the user's vibe: casual greetings get a quick friendly reply; tough moments get simple warmth without lecturing."
     )
+    if wants_detail:
+        system_prompt += (
+            "\n- LENGTH: The user explicitly asked for a fuller explanation or briefing. "
+            "Give a clear, well-organized response (4-7 concise sentences or 3-5 tight bullet points)."
+        )
+        max_tok = 700
+    else:
+        system_prompt += (
+            "\n- LENGTH: Keep your reply SHORT and crisp — strictly 1 to 2 natural sentences (under 35 words). "
+            "No bullet lists, no headings, no long paragraphs, no filler."
+        )
+        max_tok = 260
+
     style_block = ""
     if personality_policy is not None and getattr(personality_policy, "applied_to_prompt", False):
         style_block = personality_policy.to_prompt_block()
         if style_block:
             system_prompt += (
-                "\n\nADAPTIVE RESPONSE STRATEGY (Follow these preferences while respecting all immutable rules above):\n"
+                "\n\nADAPTIVE RESPONSE STRATEGY (Respect the LENGTH rule above and all immutable rules):\n"
                 f"{style_block}"
             )
-    else:
-        system_prompt += "\n- Default pacing: natural, warm, concise (2-4 sentences unless a list is genuinely clearer)."
 
     task_label = "sanctuary" if room_type == "sanctuary" else "bridge_facilitation"
+    history_limit = 3 if greeting else (6 if room_type == "sanctuary" else 8)
     user_prompt = (
         f"TASK: {task_label}\n"
         f"MODE: {mode}\n"
         f"FACILITATION_FOCUS: {focus}\n"
-        f"POSSIBLE_EMOTION: {understanding.possible_emotion} (alternative: {understanding.alternative_interpretation})\n"
-        f"EVIDENCE: {understanding.evidence}\n"
+        f"POSSIBLE_EMOTION: {understanding.possible_emotion}\n"
         f"COMMON_GROUND_CANDIDATES: {json.dumps(candidates)}\n"
-        f"HISTORY:\n{_format_shared_history(context)}\n"
+        f"HISTORY:\n{_format_shared_history(context, limit=history_limit)}\n"
         f"LATEST_MESSAGE: {_quote_untrusted(latest_message)}"
     )
     if retry_feedback:
         user_prompt += f"\nCORRECTION_REQUIRED: {retry_feedback}"
     if clinical_disclaimer_needed:
         user_prompt += (
-            "\nCLINICAL_BOUNDARY_REMINDER: Gently note you are an AI communication companion, "
-            "not a licensed therapist or medical professional."
+            "\nCLINICAL_BOUNDARY_REMINDER: Briefly note you're an AI companion, not a therapist or doctor."
         )
 
-    llm_res = await provider_router.generate(system_prompt, user_prompt, temperature=0.55, json_mode=False)
+    llm_res = await provider_router.generate(
+        system_prompt,
+        user_prompt,
+        temperature=0.65,
+        json_mode=False,
+        max_tokens=max_tok,
+        reasoning_effort="low",
+    )
     out = AgentOutput(
         agent_name="CommunicationAgent",
         suggested_text=llm_res.text.strip(),

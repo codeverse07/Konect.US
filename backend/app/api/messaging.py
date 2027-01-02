@@ -26,6 +26,7 @@ from app.schemas.messaging import (
     ReactionToggle,
     RoomAISettingUpdate,
     RoomSummaryOut,
+    RoomTitleUpdate,
 )
 
 router = APIRouter(
@@ -35,8 +36,35 @@ router = APIRouter(
 )
 
 
+def generate_temp_room_title(
+    db: Session,
+    *,
+    owner_user_id: str,
+    room_type: str,
+    base_title: str = "New Reflection",
+) -> str:
+    """Assign a readable temporary title without colliding with active rooms of the same type."""
+    existing_titles = {
+        row[0].strip()
+        for row in db.query(Room.title)
+        .filter(
+            Room.owner_user_id == owner_user_id,
+            Room.room_type == room_type,
+            Room.is_active.is_(True),
+        )
+        .all()
+        if row[0]
+    }
+    if base_title not in existing_titles:
+        return base_title
+    idx = 2
+    while f"{base_title} {idx}" in existing_titles:
+        idx += 1
+    return f"{base_title} {idx}"
+
+
 def serialize_message(db: Session, msg: Message) -> MessageOut:
-    sender_name = "AI Harmony" if msg.sender_type == "ai" else ("System" if msg.sender_type == "system" else "Participant")
+    sender_name = "NIA" if msg.sender_type == "ai" else ("System" if msg.sender_type == "system" else "Participant")
     avatar_color = "#14b8a6" if msg.sender_type == "ai" else "#64748b"
     if msg.sender_user_id:
         prof = db.query(Profile).filter(Profile.user_id == msg.sender_user_id).first()
@@ -401,6 +429,16 @@ async def _process_harmony_for_message(
     return decision, intervention, ai_out
 
 
+_bg_harmony_tasks: set[asyncio.Task] = set()
+
+
+def spawn_harmony_background(room_id: str, conv_id: str, msg_id: str, acting_user_id: str) -> asyncio.Task:
+    task = asyncio.create_task(_run_harmony_background(room_id, conv_id, msg_id, acting_user_id))
+    _bg_harmony_tasks.add(task)
+    task.add_done_callback(_bg_harmony_tasks.discard)
+    return task
+
+
 async def _run_harmony_background(room_id: str, conv_id: str, msg_id: str, acting_user_id: str) -> None:
     db = SessionLocal()
     participant_ids = [acting_user_id]
@@ -432,7 +470,7 @@ async def _run_harmony_background(room_id: str, conv_id: str, msg_id: str, actin
             await run_in_threadpool(db.rollback)
         except Exception:
             pass
-        err_ev = {"type": "ai_error", "room_id": room_id, "detail": "Harmony could not respond right now. Please try again."}
+        err_ev = {"type": "ai_error", "room_id": room_id, "detail": "NIA could not respond right now. Please try again."}
         await ws_manager.broadcast_to_room(room_id, err_ev)
         for uid in participant_ids:
             await ws_manager.send_to_user(uid, err_ev)
@@ -526,11 +564,12 @@ async def send_room_message(
 
     if payload.async_ai:
         if ai_enabled:
-            await ws_manager.broadcast_to_room(
-                r_id,
-                {"type": "ai_thinking", "room_id": r_id, "thinking": True},
-            )
-            asyncio.create_task(_run_harmony_background(r_id, c_id, msg_id, current_user.id))
+            thinking_ev = {"type": "ai_thinking", "room_id": r_id, "thinking": True}
+            await ws_manager.broadcast_to_room(r_id, thinking_ev)
+            await ws_manager.send_to_user(current_user.id, thinking_ev)
+            for pid in peer_ids:
+                await ws_manager.send_to_user(pid, thinking_ev)
+            spawn_harmony_background(r_id, c_id, msg_id, current_user.id)
         return {
             "user_message": user_out.model_dump(mode="json"),
             "ai_message": None,
@@ -724,6 +763,67 @@ async def update_room_ai_setting(
         {"type": "room_ai_updated", "room_id": r_id, "ai_enabled": ai_enabled, "actor_user_id": current_user.id},
     )
     return {"room_id": r_id, "ai_enabled": ai_enabled}
+
+
+@router.patch("/rooms/{room_id}/title")
+async def update_room_title(
+    room_id: str,
+    payload: RoomTitleUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    def _update_title_sync():
+        room = require_room_access(db, room_id, current_user)
+        if room.room_type == "bridge":
+            raise HTTPException(
+                status_code=400,
+                detail="Shared conversation titles are managed inside Shared Conversations.",
+            )
+        if room.room_type == "sanctuary" and room.owner_user_id != current_user.id:
+            record_audit(
+                db,
+                action="unauthorized_room_rename",
+                target_type="room",
+                target_id=room_id,
+                actor_user_id=current_user.id,
+                outcome="denied",
+            )
+            db.commit()
+            raise HTTPException(status_code=403, detail="You do not have access to this room.")
+
+        clean_title = payload.title.strip()
+        room.title = clean_title
+        db.query(Conversation).filter(Conversation.room_id == room.id).update(
+            {"title": clean_title}, synchronize_session=False
+        )
+
+        participant_ids = [
+            p.user_id
+            for p in db.query(RoomParticipant)
+            .filter(RoomParticipant.room_id == room.id, RoomParticipant.left_at.is_(None))
+            .all()
+        ]
+        record_audit(
+            db,
+            action="room_renamed",
+            target_type="room",
+            target_id=room.id,
+            actor_user_id=current_user.id,
+        )
+        db.commit()
+        return room.id, clean_title, participant_ids
+
+    r_id, new_title, participant_ids = await run_in_threadpool(_update_title_sync)
+    ev: Dict = {
+        "type": "room_title_updated",
+        "room_id": r_id,
+        "title": new_title,
+        "actor_user_id": current_user.id,
+    }
+    await ws_manager.broadcast_to_room(r_id, ev)
+    for uid in participant_ids:
+        await ws_manager.send_to_user(uid, ev)
+    return {"room_id": r_id, "title": new_title}
 
 
 @router.post("/rooms/{room_id}/terminate")

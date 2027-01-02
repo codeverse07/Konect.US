@@ -1,5 +1,5 @@
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from app.schemas.types import UtcDatetime
 
 
@@ -51,6 +51,17 @@ class RoomAISettingUpdate(BaseModel):
     ai_enabled: bool
 
 
+class RoomTitleUpdate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def _strip_title(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+
 class RoomSummaryOut(BaseModel):
     id: str
     room_type: str
@@ -63,13 +74,26 @@ class RoomSummaryOut(BaseModel):
     unread_count: int = 0
     last_message_preview: str = ""
     last_message_at: Optional[UtcDatetime] = None
+    ai_pending: bool = False
     participants: List[Dict[str, Any]] = []
 
 
 class SanctuarySessionCreate(BaseModel):
-    title: str = Field(default="New Reflection", min_length=1, max_length=200)
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
     mode: str = Field(default="reflect", pattern=r"^(reflect|connect|understand|resolve)$")
     starter_prompt: Optional[str] = None
+    initial_message: Optional[str] = Field(default=None, max_length=6000)
+    async_ai: bool = True
+
+    @field_validator("title", "initial_message", mode="before")
+    @classmethod
+    def _blank_to_none(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped if stripped else None
+        return value
 
 
 class CheckInCreate(BaseModel):

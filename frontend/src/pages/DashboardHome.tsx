@@ -77,12 +77,6 @@ export const DashboardHome: React.FC = () => {
   const [joinCode, setJoinCode] = useState("");
   const [joining, setJoining] = useState(false);
 
-  // User-named Private / Voice conversation modal state
-  const [nameModalOpen, setNameModalOpen] = useState(false);
-  const [chatName, setChatName] = useState("");
-  const [pendingPromptText, setPendingPromptText] = useState("");
-  const [pendingVoiceLaunch, setPendingVoiceLaunch] = useState(false);
-
   // Mobile Screen 1 controls
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileNotifOpen, setMobileNotifOpen] = useState(false);
@@ -124,7 +118,11 @@ export const DashboardHome: React.FC = () => {
     return unsub;
   }, [user?.id]);
 
-  const requestNewConversation = (overrideText?: string, forceTarget?: "private" | "shared", withVoice = false) => {
+  const requestNewConversation = async (
+    overrideText?: string,
+    forceTarget?: "private" | "shared",
+    withVoice = false
+  ) => {
     const text = (overrideText ?? prompt).trim();
     const dest = forceTarget || target;
     if (submitting) return;
@@ -135,37 +133,16 @@ export const DashboardHome: React.FC = () => {
       return;
     }
 
-    // Always ask the user to name each Private or Voice conversation!
-    setPendingPromptText(text);
-    setPendingVoiceLaunch(withVoice);
-    setChatName("");
-    setNameModalOpen(true);
-  };
-
-  const confirmCreateNamedSession = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanName = chatName.trim();
-    if (!cleanName || submitting) return;
-
+    // Start immediately with a temporary name and send any typed message straight to AI (no sessionStorage handoff!).
     setSubmitting(true);
     try {
       const created = await api.post<RoomSummary>("/api/sanctuary/sessions", {
-        title: cleanName,
         mode: "reflect",
+        ...(text ? { initial_message: text } : {}),
+        async_ai: true,
       });
-      if (pendingPromptText && !pendingVoiceLaunch) {
-        sessionStorage.setItem(
-          "konect_sanctuary_initial_msg",
-          JSON.stringify({ roomId: created.id, content: pendingPromptText })
-        );
-      }
       setPrompt("");
-      setChatName("");
-      setNameModalOpen(false);
-      // Launch chat in background for history capture; open Voice Panel directly when Voice was chosen!
-      navigate(pendingVoiceLaunch ? `/sanctuary?room=${created.id}&voice=1` : `/sanctuary?room=${created.id}`);
-      setPendingVoiceLaunch(false);
-      setPendingPromptText("");
+      navigate(withVoice ? `/sanctuary?room=${created.id}&voice=1` : `/sanctuary?room=${created.id}`);
     } catch (err: any) {
       showToast(err.message || "Could not start session", "error");
     } finally {
@@ -175,7 +152,7 @@ export const DashboardHome: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    requestNewConversation();
+    void requestNewConversation();
   };
 
   const respondInvite = async (invId: string, action: "accept" | "decline") => {
@@ -276,7 +253,7 @@ export const DashboardHome: React.FC = () => {
               }}
               placeholder={
                 target === "private"
-                  ? "Ask Harmony privately..."
+                  ? "Ask NIA privately..."
                   : "Describe the shared conversation topic..."
               }
               className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
@@ -310,7 +287,7 @@ export const DashboardHome: React.FC = () => {
                   type="button"
                   onClick={() => requestNewConversation(undefined, "private", true)}
                   className="hero-chip-dark inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-semibold"
-                  title="Start a named Harmony Voice conversation"
+                  title="Start a NIA Voice conversation"
                 >
                   <Mic className="h-3.5 w-3.5 text-accent-brand" /> Voice
                 </button>
@@ -360,7 +337,7 @@ export const DashboardHome: React.FC = () => {
               <div>
                 <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">Private Sanctuary</div>
                 <div className="mt-0.5 text-[11.5px] leading-snug text-[var(--text-secondary)]">
-                  Quiet space with Harmony, journals & check-ins
+                  Quiet space with NIA, journals & check-ins
                 </div>
               </div>
             </Link>
@@ -553,7 +530,14 @@ export const DashboardHome: React.FC = () => {
             rows={2}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Ask Harmony a question or share what's on your mind..."
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void requestNewConversation();
+              }
+            }}
+            enterKeyHint="send"
+            placeholder="Ask NIA a question or share what's on your mind..."
             className="w-full resize-none bg-transparent text-[15px] leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
           />
 
@@ -591,7 +575,7 @@ export const DashboardHome: React.FC = () => {
                 type="button"
                 onClick={() => requestNewConversation(undefined, "private", true)}
                 className="harmony-cta-gradient flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
-                title="Start named voice conversation"
+                title="Start voice conversation"
               >
                 <Mic className="h-5 w-5" />
               </button>
@@ -713,68 +697,6 @@ export const DashboardHome: React.FC = () => {
               ))
             )}
           </div>
-        </div>
-      )}
-
-      {/* Name New Private / Voice Conversation Modal (Desktop & Mobile) */}
-      {nameModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
-          onClick={() => setNameModalOpen(false)}
-        >
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={confirmCreateNamedSession}
-            className="w-full max-w-sm max-h-[calc(100dvh-2rem)] scroll-y-touch rounded-3xl glass-modal p-6 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
-                {pendingVoiceLaunch ? (
-                  <Mic className="h-4 w-4 text-accent-brand" />
-                ) : (
-                  <Sparkles className="h-4 w-4 text-accent-brand" />
-                )}
-                {pendingVoiceLaunch ? "Name your voice chat" : "Name this conversation"}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setNameModalOpen(false)}
-                className="rounded-full p-1 glass-pill"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-              {pendingVoiceLaunch
-                ? "Harmony will open the voice panel right away while saving your conversation privately in history."
-                : "Give this private conversation a name so you can revisit it anytime."}
-            </p>
-            <input
-              autoFocus
-              required
-              maxLength={200}
-              value={chatName}
-              onChange={(e) => setChatName(e.target.value)}
-              placeholder={pendingVoiceLaunch ? "e.g., Evening wind-down" : "e.g., Talking through Tuesday"}
-              className="w-full rounded-2xl glass-subtle px-4 py-2.5 text-sm outline-none"
-            />
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setNameModalOpen(false)}
-                className="rounded-full glass-pill px-4 py-2 text-xs font-semibold"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={submitting || !chatName.trim()}
-                className="harmony-cta-gradient rounded-full px-5 py-2 text-xs font-semibold disabled:opacity-45"
-              >
-                {submitting ? "Starting..." : pendingVoiceLaunch ? "Start Voice Chat" : "Start Chat"}
-              </button>
-            </div>
-          </form>
         </div>
       )}
     </AppShell>

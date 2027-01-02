@@ -92,6 +92,7 @@ export interface RoomSummary {
   unread_count: number;
   last_message_preview: string;
   last_message_at: string | null;
+  ai_pending?: boolean;
   participants: Array<{
     user_id: string;
     display_name: string;

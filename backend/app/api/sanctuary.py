@@ -5,9 +5,14 @@ from starlette.concurrency import run_in_threadpool
 
 from app.ai_harmony.service import generate_sanctuary_insight, reflect_on_journal
 from app.api.deps import get_current_user, require_non_admin_user
-from app.api.messaging import serialize_message
+from app.api.messaging import (
+    _process_harmony_for_message,
+    generate_temp_room_title,
+    spawn_harmony_background,
+)
 from app.core.audit import record_audit
 from app.core.database import get_db
+from app.core.websocket import ws_manager
 from app.models.messaging import (
     Conversation,
     EmotionalCheckIn,
@@ -49,50 +54,103 @@ def get_reflection_prompts(current_user: User = Depends(get_current_user)):
 
 
 @router.post("/sessions", response_model=RoomSummaryOut, status_code=status.HTTP_201_CREATED)
-def create_sanctuary_session(
+async def create_sanctuary_session(
     payload: SanctuarySessionCreate,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    room = Room(
-        room_type="sanctuary",
-        title=payload.title.strip(),
-        owner_user_id=current_user.id,
-        ai_enabled=True,
-    )
-    db.add(room)
-    db.flush()
-    db.add(RoomParticipant(room_id=room.id, user_id=current_user.id, role="owner", ai_consent=True))
-    conv = Conversation(
-        room_id=room.id,
-        owner_user_id=current_user.id,
-        kind="sanctuary",
-        title=payload.title.strip(),
-        mode=payload.mode,
-    )
-    db.add(conv)
-    db.flush()
-
-    welcome = (
-        "Welcome to your private Inner Sanctuary. Everything you share here belongs solely to you and is never "
-        "exposed to other participants or shared rooms. How are you arriving in this moment?"
-    )
-    if payload.starter_prompt:
-        welcome = f"Let's explore this reflection prompt together: \"{payload.starter_prompt}\"\n\nTake your time—what comes to mind first?"
-
-    db.add(
-        Message(
-            conversation_id=conv.id,
-            room_id=room.id,
-            sender_user_id=None,
-            sender_type="ai",
-            content=welcome,
-            delivery_status="delivered",
-            metadata_json={"decision_type": "RESPOND", "possible_emotion": "welcoming", "confidence": 1.0},
+    def _create_sync():
+        title = (payload.title or "").strip() or generate_temp_room_title(
+            db,
+            owner_user_id=current_user.id,
+            room_type="sanctuary",
+            base_title="New Reflection",
         )
-    )
-    record_audit(db, action="sanctuary_session_created", target_type="room", target_id=room.id, actor_user_id=current_user.id)
-    db.commit()
+        room = Room(
+            room_type="sanctuary",
+            title=title,
+            owner_user_id=current_user.id,
+            ai_enabled=True,
+        )
+        db.add(room)
+        db.flush()
+        db.add(RoomParticipant(room_id=room.id, user_id=current_user.id, role="owner", ai_consent=True))
+        conv = Conversation(
+            room_id=room.id,
+            owner_user_id=current_user.id,
+            kind="sanctuary",
+            title=title,
+            mode=payload.mode,
+        )
+        db.add(conv)
+        db.flush()
+
+        initial_text = (payload.initial_message or "").strip()
+        user_msg = None
+        preview = ""
+        if initial_text:
+            user_msg = Message(
+                conversation_id=conv.id,
+                room_id=room.id,
+                sender_user_id=current_user.id,
+                sender_type="user",
+                content=initial_text,
+                delivery_status="delivered",
+            )
+            db.add(user_msg)
+            db.flush()
+            preview = initial_text[:90]
+        else:
+            welcome = (
+                "Welcome to NIA — your Namastey Intelligence Assistant. This space is completely private. "
+                "What's on your mind?"
+            )
+            if payload.starter_prompt:
+                welcome = f"Let's explore this reflection prompt together: \"{payload.starter_prompt}\"\n\nTake your time—what comes to mind first?"
+            db.add(
+                Message(
+                    conversation_id=conv.id,
+                    room_id=room.id,
+                    sender_user_id=None,
+                    sender_type="ai",
+                    content=welcome,
+                    delivery_status="delivered",
+                    metadata_json={"decision_type": "RESPOND", "possible_emotion": "welcoming", "confidence": 1.0},
+                )
+            )
+            preview = welcome[:90]
+
+        record_audit(db, action="sanctuary_session_created", target_type="room", target_id=room.id, actor_user_id=current_user.id)
+        db.commit()
+        db.refresh(room)
+        if user_msg is not None:
+            db.refresh(user_msg)
+        return room, conv, user_msg, preview
+
+    room, conv, user_msg, preview = await run_in_threadpool(_create_sync)
+    ws_manager.ensure_user_joined_room(current_user.id, room.id)
+
+    ai_pending = False
+    last_message_at = room.created_at
+    if user_msg is not None:
+        last_message_at = user_msg.created_at
+        if payload.async_ai:
+            ai_pending = True
+            thinking_ev = {"type": "ai_thinking", "room_id": room.id, "thinking": True}
+            await ws_manager.broadcast_to_room(room.id, thinking_ev)
+            await ws_manager.send_to_user(current_user.id, thinking_ev)
+            spawn_harmony_background(room.id, conv.id, user_msg.id, current_user.id)
+        else:
+            _, _, ai_out = await _process_harmony_for_message(
+                db,
+                room=room,
+                conv=conv,
+                user_msg=user_msg,
+                acting_user_id=current_user.id,
+            )
+            if ai_out is not None:
+                preview = ai_out.content[:90]
+                last_message_at = ai_out.created_at
 
     return RoomSummaryOut(
         id=room.id,
@@ -103,8 +161,9 @@ def create_sanctuary_session(
         is_frozen_for_safety=False,
         ai_enabled=True,
         unread_count=0,
-        last_message_preview=welcome[:90],
-        last_message_at=room.created_at,
+        last_message_preview=preview,
+        last_message_at=last_message_at,
+        ai_pending=ai_pending,
         participants=[{"user_id": current_user.id, "display_name": "You", "online": True}],
     )
 
